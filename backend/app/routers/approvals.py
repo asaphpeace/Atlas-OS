@@ -34,7 +34,8 @@ def create_approval(body: schemas.ApprovalCreate, db: Session = Depends(get_db))
     gate a risky action — justification is required in spirit even though
     not enforced at the schema level, since an approval with no reasoning
     defeats the point of asking for one."""
-    if not db.get(models.Agent, body.agent_id):
+    agent = db.get(models.Agent, body.agent_id)
+    if not agent:
         raise HTTPException(404, f"Agent '{body.agent_id}' not found")
     if body.project_id and not db.get(models.Project, body.project_id):
         raise HTTPException(404, f"Project '{body.project_id}' not found")
@@ -46,6 +47,16 @@ def create_approval(body: schemas.ApprovalCreate, db: Session = Depends(get_db))
         justification=body.justification, tag=body.tag, tone=body.tone, urgent=body.urgent,
     )
     db.add(ap)
+    db.flush()  # need ap.id before we can link the audit event to it
+
+    db.add(models.AuditEvent(
+        agent_id=ap.agent_id, approval_id=ap.id, project_id=ap.project_id, task_id=ap.task_id,
+        mono=agent.mono,
+        text=f"Proposed: {ap.title}",
+        agent_label=f"{agent.name} · awaiting your decision",
+        tag="proposed", tone=ap.tone,
+    ))
+
     db.commit()
     db.refresh(ap)
     return ap

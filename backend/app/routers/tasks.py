@@ -21,8 +21,13 @@ def list_tasks(agent_id: str = None, project_id: str = None, db: Session = Depen
     return q.order_by(models.ProjectTask.created_at.desc()).all()
 
 
-@router.post("", response_model=schemas.TaskOut)
-def assign_task(body: schemas.TaskCreate, db: Session = Depends(get_db)):
+def create_task_record(body: schemas.TaskCreate, db: Session, initiated_by: str | None = None) -> models.ProjectTask:
+    """Shared by the HTTP route and any agent (Logos's create_task tool) that
+    creates a task directly. `initiated_by` is the agent id that actually
+    triggered this — distinct from body.agent_id, which is who the task is
+    assigned to. Without this distinction, a task Logos creates on your
+    behalf looked identical to one you typed into Supervise yourself, which
+    is exactly the kind of audit-trail inaccuracy this app exists to avoid."""
     agent = None
     if body.agent_id:
         agent = db.get(models.Agent, body.agent_id)
@@ -43,19 +48,30 @@ def assign_task(body: schemas.TaskCreate, db: Session = Depends(get_db)):
     db.add(task)
     db.flush()  # need task.id before we can link the audit event to it
 
+    initiator = db.get(models.Agent, initiated_by) if initiated_by else None
     where = f" on {body.project_id}" if body.project_id else ""
-    verb = f"You assigned: {body.title}{where}" if agent else f"You added: {body.title}{where}"
+    if agent:
+        verb, label = f"You assigned: {body.title}{where}", f"{agent.name} · assigned by you"
+    elif initiator:
+        verb, label = f"{initiator.name} added: {body.title}{where}", f"{initiator.name} · on your behalf"
+    else:
+        verb, label = f"You added: {body.title}{where}", "owned by you"
+
     db.add(models.AuditEvent(
         agent_id=agent.id if agent else None, project_id=body.project_id, task_id=task.id,
-        mono=agent.mono if agent else "",
-        text=verb,
-        agent_label=f"{agent.name} · assigned by you" if agent else "owned by you",
+        mono=agent.mono if agent else (initiator.mono if initiator else ""),
+        text=verb, agent_label=label,
         tag="assigned", tone="org",
     ))
 
     db.commit()
     db.refresh(task)
     return task
+
+
+@router.post("", response_model=schemas.TaskOut)
+def assign_task(body: schemas.TaskCreate, db: Session = Depends(get_db)):
+    return create_task_record(body, db)
 
 
 @router.patch("/{task_id}", response_model=schemas.TaskOut)
