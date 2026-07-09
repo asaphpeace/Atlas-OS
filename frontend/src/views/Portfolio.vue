@@ -5,6 +5,50 @@ import { tone, roleColors, phaseNames, phaseVisuals, nearPhaseGate } from '../li
 
 const store = useAppStore()
 
+const showNewProject = ref(false)
+const newProject = ref({ name: '', id: '', phase: 'idea', charterObjective: '' })
+const idEdited = ref(false)
+const creating = ref(false)
+const createError = ref('')
+
+function slugify(name) {
+  return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+}
+function onNameInput() {
+  if (!idEdited.value) newProject.value.id = slugify(newProject.value.name)
+}
+function onIdInput() {
+  idEdited.value = true
+}
+function openNewProject() {
+  newProject.value = { name: '', id: '', phase: 'idea', charterObjective: '' }
+  idEdited.value = false
+  createError.value = ''
+  showNewProject.value = true
+}
+async function submitNewProject() {
+  createError.value = ''
+  if (!newProject.value.name.trim() || !newProject.value.id.trim()) {
+    createError.value = 'Name and id are both required.'
+    return
+  }
+  creating.value = true
+  try {
+    const p = await store.createProject({
+      id: newProject.value.id.trim(),
+      name: newProject.value.name.trim(),
+      phase: newProject.value.phase,
+      charterObjective: newProject.value.charterObjective.trim(),
+    })
+    showNewProject.value = false
+    store.openProject(p.id)
+  } catch (e) {
+    createError.value = e?.response?.data?.detail || 'Could not create the project.'
+  } finally {
+    creating.value = false
+  }
+}
+
 const expanded = ref(new Set())
 function toggleExpand(id) {
   const next = new Set(expanded.value)
@@ -100,6 +144,34 @@ const weekTasks = computed(() => {
       <div style="display:flex;align-items:baseline;gap:12px;margin-bottom:4px">
         <h2 style="margin:0;font-size:18px;font-weight:600">Projects</h2>
         <span style="font-family:var(--mono);font-size:12px;color:var(--mut)">progress per project · phase shown right</span>
+        <button class="new-project-btn" @click="openNewProject">+ New project</button>
+      </div>
+
+      <div v-if="showNewProject" class="new-project-overlay" @click.self="showNewProject = false">
+        <div class="new-project-modal">
+          <div style="font-size:16px;font-weight:600;margin-bottom:14px">Onboard a new project</div>
+
+          <label class="field-label">Name</label>
+          <input v-model="newProject.name" @input="onNameInput" class="field-input" placeholder="e.g. Mechanic OS" />
+
+          <label class="field-label">Id (slug — used in URLs, can't change later)</label>
+          <input v-model="newProject.id" @input="onIdInput" class="field-input" style="font-family:var(--mono)" placeholder="e.g. mechanic-os" />
+
+          <label class="field-label">Phase</label>
+          <select v-model="newProject.phase" class="field-input">
+            <option v-for="(label, key) in phaseNames" :key="key" :value="key">{{ label }}</option>
+          </select>
+
+          <label class="field-label">Charter objective (optional)</label>
+          <textarea v-model="newProject.charterObjective" class="field-input field-textarea" placeholder="What is this project trying to achieve?"></textarea>
+
+          <div v-if="createError" style="color:var(--red);font-size:12.5px;margin-top:8px">{{ createError }}</div>
+
+          <div style="display:flex;gap:8px;margin-top:16px">
+            <button class="btn-approve" :disabled="creating" @click="submitNewProject">{{ creating ? 'Creating…' : 'Create project' }}</button>
+            <button class="btn-cancel" @click="showNewProject = false">Cancel</button>
+          </div>
+        </div>
       </div>
       <div style="display:flex;flex-direction:column;gap:10px;margin-top:14px">
         <div v-for="p in projects" :key="p.id" class="project-row" @click="store.openProject(p.id)">
@@ -180,4 +252,18 @@ const weekTasks = computed(() => {
 .expand-toggle:hover{color:var(--tx)}
 .charter-block{margin-top:14px;padding-top:14px;border-top:1px solid var(--border);cursor:default}
 .detail-label{font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;color:var(--mut2)}
+
+.new-project-btn{margin-left:auto;font-family:var(--mono);font-size:12px;font-weight:600;color:var(--work);background:rgba(58,217,201,.1);border:1px solid rgba(58,217,201,.3);border-radius:8px;padding:5px 12px;cursor:pointer}
+.new-project-btn:hover{background:rgba(58,217,201,.18)}
+.new-project-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:100}
+.new-project-modal{width:420px;max-width:90vw;border:1px solid var(--border2);border-radius:16px;background:var(--panel);padding:22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.field-label{display:block;font-family:var(--mono);font-size:10px;letter-spacing:.06em;color:var(--mut2);margin:14px 0 6px}
+.field-label:first-of-type{margin-top:0}
+.field-input{width:100%;box-sizing:border-box;border-radius:9px;border:1px solid var(--border2);background:var(--bg2);color:var(--tx);font-family:var(--sans);font-size:13px;padding:9px 11px;outline:none}
+.field-input:focus{border-color:var(--org)}
+.field-textarea{min-height:70px;resize:vertical;font-family:var(--sans)}
+.btn-approve{padding:8px 15px;border-radius:9px;border:1px solid rgba(75,217,154,.35);background:rgba(75,217,154,.13);color:var(--grn);font-family:var(--sans);font-size:13px;font-weight:600;cursor:pointer}
+.btn-approve:hover{background:rgba(75,217,154,.22)}
+.btn-approve:disabled{opacity:.6;cursor:default}
+.btn-cancel{padding:8px 15px;border-radius:9px;border:1px solid var(--border2);background:transparent;color:var(--mut);font-family:var(--sans);font-size:12.5px;cursor:pointer}
 </style>

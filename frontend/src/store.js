@@ -15,10 +15,11 @@ export const useAppStore = defineStore('app', {
     projects: [],
     approvals: [],
     audit: [],
-    auditFilter: { agentId: null, tag: null },
+    auditFilter: { agentId: null, tag: null, taskId: null },
     market: [],
     tasks: [],
     projectNotes: [],
+    supportCases: [],
     briefing: null,
     messages: [],
     chatInput: '',
@@ -56,13 +57,16 @@ export const useAppStore = defineStore('app', {
       this.selectedProject = id
       this.detailTab = 'kanban'
       this.projectNotes = []
+      this.supportCases = []
       this.briefing = null
-      const [notesRes, briefingRes] = await Promise.all([
+      const [notesRes, briefingRes, casesRes] = await Promise.all([
         api.get(`/projects/${id}/notes`),
         api.get(`/projects/${id}/briefing`),
+        api.get('/support-cases', { params: { project_id: id } }),
       ])
       this.projectNotes = notesRes.data
       this.briefing = briefingRes.data
+      this.supportCases = casesRes.data
     },
     setTab(t) {
       this.detailTab = t
@@ -104,6 +108,18 @@ export const useAppStore = defineStore('app', {
       if (idx !== -1) this.agents[idx] = res.data
       if (this.agentDetail && this.agentDetail.id === id) this.agentDetail = { ...this.agentDetail, ...res.data }
     },
+    async toggleAutoExecute(id) {
+      const res = await api.post(`/agents/${id}/toggle-auto-execute`)
+      const idx = this.agents.findIndex((a) => a.id === id)
+      if (idx !== -1) this.agents[idx] = res.data
+      if (this.agentDetail && this.agentDetail.id === id) this.agentDetail = { ...this.agentDetail, ...res.data }
+    },
+    async toggleAutonomy(id) {
+      const res = await api.post(`/agents/${id}/toggle-autonomy`)
+      const idx = this.agents.findIndex((a) => a.id === id)
+      if (idx !== -1) this.agents[idx] = res.data
+      if (this.agentDetail && this.agentDetail.id === id) this.agentDetail = { ...this.agentDetail, ...res.data }
+    },
 
     async approve(id, resolutionNote = null) {
       await api.post(`/approvals/${id}/approve`, { resolution_note: resolutionNote })
@@ -120,6 +136,7 @@ export const useAppStore = defineStore('app', {
       const params = {}
       if (this.auditFilter.agentId) params.agent_id = this.auditFilter.agentId
       if (this.auditFilter.tag) params.tag = this.auditFilter.tag
+      if (this.auditFilter.taskId) params.task_id = this.auditFilter.taskId
       const res = await api.get('/audit', { params })
       this.audit = res.data
     },
@@ -128,10 +145,22 @@ export const useAppStore = defineStore('app', {
       this.fetchAudit()
     },
     viewAgentAudit(agentId) {
-      this.auditFilter = { agentId, tag: null }
+      this.auditFilter = { agentId, tag: null, taskId: null }
       this.go('audit')
       this.closeAgent()
       this.fetchAudit()
+    },
+    viewTaskAudit(taskId) {
+      this.auditFilter = { agentId: null, tag: null, taskId }
+      this.go('audit')
+      this.closeAgent()
+      this.fetchAudit()
+    },
+
+    async createProject({ id, name, phase = 'idea', charterObjective = '' }) {
+      const res = await api.post('/projects', { id, name, phase, charter_objective: charterObjective })
+      this.projects.push(res.data)
+      return res.data
     },
 
     async install(id) {
@@ -145,6 +174,38 @@ export const useAppStore = defineStore('app', {
       const res = await api.post('/tasks', { title, agent_id: agentId, project_id: projectId, role, due_date: dueDate })
       this.tasks.unshift(res.data)
       await this.fetchAudit()
+    },
+    async createBug({ title, projectId, severity = 'medium' }) {
+      const res = await api.post('/tasks', { title, project_id: projectId, role: 'Dev', kind: 'bug', severity })
+      this.tasks.unshift(res.data)
+      const proj = this.projects.find((p) => p.id === projectId)
+      if (proj) proj.tasks.push(res.data)
+      await this.fetchAudit()
+      return res.data
+    },
+
+    async createSupportCase(projectId, { reporter, title, description = '', severity = 'medium' }) {
+      const res = await api.post(`/support-cases/${projectId}`, { reporter, title, description, severity })
+      this.supportCases.unshift(res.data)
+      await this.fetchAudit()
+      return res.data
+    },
+    async updateSupportCase(caseId, changes) {
+      const res = await api.patch(`/support-cases/${caseId}`, changes)
+      const idx = this.supportCases.findIndex((c) => c.id === caseId)
+      if (idx !== -1) this.supportCases[idx] = res.data
+      await this.fetchAudit()
+      return res.data
+    },
+    async createBugFromCase(caseId) {
+      const task = await api.post(`/support-cases/${caseId}/create-bug`)
+      const idx = this.supportCases.findIndex((c) => c.id === caseId)
+      if (idx !== -1) this.supportCases[idx].linked_task_id = task.data.id
+      this.tasks.unshift(task.data)
+      const proj = this.projects.find((p) => p.id === task.data.project_id)
+      if (proj) proj.tasks.push(task.data)
+      await this.fetchAudit()
+      return task.data
     },
     async updateTaskStatus(taskId, changes) {
       const res = await api.patch(`/tasks/${taskId}`, changes)
@@ -160,6 +221,23 @@ export const useAppStore = defineStore('app', {
         }
       }
       if (changes.agent_id !== undefined) await this.fetchAudit()
+    },
+    // Real execution — a real model call happens synchronously here, so
+    // this can take a few seconds. Refreshes the same embedded copies
+    // updateTaskStatus does, plus audit (a real status trail gets written).
+    async executeTask(taskId) {
+      const res = await api.post(`/tasks/${taskId}/execute`)
+      const idx = this.tasks.findIndex((t) => t.id === taskId)
+      if (idx !== -1) this.tasks[idx] = res.data
+      if (res.data.project_id) {
+        const proj = this.projects.find((p) => p.id === res.data.project_id)
+        if (proj) {
+          const pidx = proj.tasks.findIndex((t) => t.id === taskId)
+          if (pidx !== -1) proj.tasks[pidx] = { ...proj.tasks[pidx], ...res.data }
+        }
+      }
+      await this.fetchAudit()
+      return res.data
     },
 
     async submitFeedback({ agentId, rating, comment = '', contextType = 'general', contextId = null }) {

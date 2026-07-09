@@ -7,6 +7,7 @@ from .. import models, schemas
 from ..database import get_db
 
 router = APIRouter(prefix="/api/projects", tags=["projects"])
+VALID_PHASES = ("idea", "definition", "build", "launch", "operate")
 
 
 def _to_out(p: models.Project) -> schemas.ProjectOut:
@@ -31,6 +32,41 @@ def get_project(project_id: str, db: Session = Depends(get_db)):
     if not p:
         raise HTTPException(404, "Project not found")
     return _to_out(p)
+
+
+def create_project_record(body: schemas.ProjectCreate, db: Session, initiated_by: str | None = None) -> models.Project:
+    """Bare-bones on purpose: a real shell (id, name, phase, charter) with
+    everything else (pct/done/total/blocked) starting genuinely at zero.
+    Staff, tasks, and notes all have their own real creation paths already;
+    duplicating them into a wizard here would just be two ways to do the
+    same thing. initiated_by follows the same pattern as create_task_record
+    — an agent (Think Tank's create_project tool) standing up a new project
+    should be attributed honestly, not folded into "you onboarded"."""
+    if db.get(models.Project, body.id):
+        raise HTTPException(409, f"Project '{body.id}' already exists")
+    if body.phase not in VALID_PHASES:
+        raise HTTPException(400, f"phase must be one of {VALID_PHASES}")
+
+    p = models.Project(id=body.id, name=body.name, phase=body.phase, charter_objective=body.charter_objective)
+    db.add(p)
+    db.flush()
+
+    initiator = db.get(models.Agent, initiated_by) if initiated_by else None
+    text = f"{initiator.name} created project: {p.name}" if initiator else f"You onboarded project: {p.name}"
+    label = f"{initiator.name} · on your behalf" if initiator else "owned by you"
+    db.add(models.AuditEvent(
+        agent_id=initiator.id if initiator else None, project_id=p.id, mono=initiator.mono if initiator else "",
+        text=text, agent_label=label, tag="onboarded", tone="org",
+    ))
+
+    db.commit()
+    db.refresh(p)
+    return p
+
+
+@router.post("", response_model=schemas.ProjectOut)
+def create_project(body: schemas.ProjectCreate, db: Session = Depends(get_db)):
+    return _to_out(create_project_record(body, db))
 
 
 @router.patch("/{project_id}", response_model=schemas.ProjectOut)
@@ -68,20 +104,70 @@ def list_notes(project_id: str, category: str = None, db: Session = Depends(get_
     return q.order_by(models.ProjectNote.created_at.desc()).all()
 
 
-@router.post("/{project_id}/notes", response_model=schemas.ProjectNoteOut)
-def create_note(project_id: str, body: schemas.ProjectNoteCreate, db: Session = Depends(get_db)):
+def create_note_record(project_id: str, body: schemas.ProjectNoteCreate, db: Session, initiated_by: str | None = None) -> models.ProjectNote:
+    """Shared by the HTTP route and any agent (Logos's complete_task tool)
+    attaching real output to a task. initiated_by follows the same pattern
+    as create_task_record — who actually triggered this, for honest audit
+    attribution rather than defaulting everything to 'self-reported'."""
     if not db.get(models.Project, project_id):
         raise HTTPException(404, "Project not found")
+    if body.task_id and not db.get(models.ProjectTask, body.task_id):
+        raise HTTPException(404, f"Task '{body.task_id}' not found")
 
-    note = models.ProjectNote(project_id=project_id, title=body.title, category=body.category, body=body.body)
+    note = models.ProjectNote(project_id=project_id, task_id=body.task_id, title=body.title, category=body.category, body=body.body)
     db.add(note)
+
+    initiator = db.get(models.Agent, initiated_by) if initiated_by else None
+    label = f"{initiator.name} · on your behalf" if initiator else f"{project_id} · self-reported"
+    text = f"{initiator.name} added note: {body.title}" if initiator else f"Added note: {body.title}"
     db.add(models.AuditEvent(
-        agent_id=None, project_id=project_id, mono="", text=f"Added note: {body.title}",
-        agent_label=f"{project_id} · self-reported", tag="self-report", tone="org",
+        agent_id=None, project_id=project_id, task_id=body.task_id, mono=initiator.mono if initiator else "",
+        text=text, agent_label=label, tag="self-report", tone="org",
     ))
     db.commit()
     db.refresh(note)
     return note
+
+
+@router.post("/{project_id}/notes", response_model=schemas.ProjectNoteOut)
+def create_note(project_id: str, body: schemas.ProjectNoteCreate, db: Session = Depends(get_db)):
+    return create_note_record(project_id, body, db)
+
+
+def update_note_record(note_id: int, body: schemas.ProjectNoteUpdate, db: Session, initiated_by: str | None = None) -> models.ProjectNote:
+    """Revise a living document in place — a positioning doc, a plan — rather
+    than always creating a disconnected duplicate. Distinct from creating a
+    new note: this is for the same document evolving over time, attributed
+    honestly to whoever actually made the revision."""
+    note = db.get(models.ProjectNote, note_id)
+    if not note:
+        raise HTTPException(404, "Note not found")
+
+    changes = body.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(400, "No fields provided to update")
+    for field, value in changes.items():
+        setattr(note, field, value)
+
+    initiator = db.get(models.Agent, initiated_by) if initiated_by else None
+    label = f"{initiator.name} · on your behalf" if initiator else f"{note.project_id} · self-reported"
+    text = f"{initiator.name} revised note: {note.title}" if initiator else f"Revised note: {note.title}"
+    db.add(models.AuditEvent(
+        agent_id=None, project_id=note.project_id, task_id=note.task_id,
+        mono=initiator.mono if initiator else "",
+        text=text, agent_label=label, tag="self-report", tone="org",
+    ))
+    db.commit()
+    db.refresh(note)
+    return note
+
+
+@router.patch("/{project_id}/notes/{note_id}", response_model=schemas.ProjectNoteOut)
+def update_note(project_id: str, note_id: int, body: schemas.ProjectNoteUpdate, db: Session = Depends(get_db)):
+    note = db.get(models.ProjectNote, note_id)
+    if not note or note.project_id != project_id:
+        raise HTTPException(404, "Note not found")
+    return update_note_record(note_id, body, db)
 
 
 def build_briefing(project_id: str, db: Session) -> schemas.ProjectBriefing | None:

@@ -49,6 +49,8 @@ class AgentOut(BaseModel):
     current_task: str
     paused: bool
     is_orchestrator: bool
+    auto_execute: bool
+    is_human: bool = False
 
 
 class AgentDetailOut(AgentOut):
@@ -64,6 +66,8 @@ class ProjectTaskOut(BaseModel):
     agent_id: Optional[str] = None
     status: str
     blocked: bool
+    kind: str = "task"
+    severity: Optional[str] = None
     parent_task_id: Optional[int] = None
     due_date: Optional[date] = None
 
@@ -77,6 +81,8 @@ class TaskOut(BaseModel):
     agent_id: Optional[str] = None
     status: str
     blocked: bool
+    kind: str = "task"
+    severity: Optional[str] = None
     parent_task_id: Optional[int] = None
     due_date: Optional[date] = None
     created_at: datetime
@@ -88,6 +94,8 @@ class TaskCreate(BaseModel):
     project_id: Optional[str] = None
     role: str = ""
     status: str = "todo"
+    kind: str = "task"  # task|bug
+    severity: Optional[str] = None  # low|medium|high|critical — only meaningful when kind="bug"
     parent_task_id: Optional[int] = None  # None = top-level (WBS epic/work-package)
     due_date: Optional[date] = None  # human-set only, never invented
 
@@ -98,6 +106,8 @@ class TaskUpdate(BaseModel):
     project_id: Optional[str] = None
     status: Optional[str] = None
     blocked: Optional[bool] = None
+    kind: Optional[str] = None
+    severity: Optional[str] = None
     parent_task_id: Optional[int] = None
     due_date: Optional[date] = None
 
@@ -107,6 +117,33 @@ class ProjectRiskOut(BaseModel):
     id: int
     title: str
     severity: str
+
+
+class SupportCaseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    project_id: str
+    reporter: str
+    title: str
+    description: str
+    severity: str
+    status: str
+    linked_task_id: Optional[int] = None
+    created_at: datetime
+    resolved_at: Optional[datetime] = None
+
+
+class SupportCaseCreate(BaseModel):
+    reporter: str
+    title: str
+    description: str = ""
+    severity: str = "medium"
+
+
+class SupportCaseUpdate(BaseModel):
+    status: Optional[str] = None
+    severity: Optional[str] = None
+    description: Optional[str] = None
 
 
 class ProjectUpdate(BaseModel):
@@ -119,20 +156,36 @@ class ProjectUpdate(BaseModel):
     charter_objective: Optional[str] = None
 
 
+class ProjectCreate(BaseModel):
+    id: str  # slug, e.g. "sentinel" — chosen up front since nothing else keys off an autoincrement here
+    name: str
+    phase: str = "idea"
+    charter_objective: str = ""
+
+
 class ProjectNoteOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     project_id: str
+    task_id: Optional[int] = None
     title: str
     category: str
     body: str
     created_at: datetime
+    updated_at: datetime
 
 
 class ProjectNoteCreate(BaseModel):
     title: str
     category: str = "general"
     body: str
+    task_id: Optional[int] = None
+
+
+class ProjectNoteUpdate(BaseModel):
+    title: Optional[str] = None
+    body: Optional[str] = None
+    category: Optional[str] = None
 
 
 class ProjectOut(BaseModel):
@@ -153,6 +206,19 @@ class ProjectOut(BaseModel):
     risks: List[ProjectRiskOut] = []
 
 
+class ProposedTask(BaseModel):
+    """A work item an approval will create for real the moment it's approved
+    — the structured alternative to burying a task breakdown in prose that a
+    human would otherwise have to manually transcribe into real tasks after
+    signing off."""
+    title: str
+    agent_id: Optional[str] = None
+    project_id: Optional[str] = None
+    role: str = ""
+    parent_task_id: Optional[int] = None
+    due_date: Optional[date] = None
+
+
 class ApprovalOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
@@ -166,6 +232,7 @@ class ApprovalOut(BaseModel):
     tone: str
     urgent: bool
     status: str
+    proposed_tasks: Optional[List[ProposedTask]] = None
     created_at: datetime
     resolved_at: Optional[datetime] = None
     resolution_note: Optional[str] = None
@@ -181,6 +248,7 @@ class ApprovalCreate(BaseModel):
     tag: str = ""
     tone: str = "amber"
     urgent: bool = False
+    proposed_tasks: Optional[List[ProposedTask]] = None
 
 
 class ApprovalResolve(BaseModel):

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useAppStore } from '../store'
 import { phaseOrder, phaseNames, roleColors, tone } from '../lib/tone'
 import { timeAgo } from '../lib/format'
@@ -28,6 +28,7 @@ const phases = computed(() => {
 const tabs = computed(() => [
   { k: 'kanban', l: 'Kanban' }, { k: 'overview', l: 'Overview' }, { k: 'charter', l: 'Charter' },
   { k: 'notes', l: `Notes${store.projectNotes.length ? ` (${store.projectNotes.length})` : ''}` },
+  { k: 'support', l: `Support${openCaseCount.value ? ` (${openCaseCount.value})` : ''}` },
   { k: 'voyage', l: 'Voyage' },
 ].map((tb) => ({
   ...tb,
@@ -47,8 +48,44 @@ const pendingApprovalByTask = computed(() => {
   return map
 })
 
-// Non-orchestrator agents only — same roster Supervise assigns from.
-const assignableAgents = computed(() => store.agents.filter((a) => !a.is_orchestrator))
+// Non-orchestrator agents, plus Atlas specifically — its whole job is
+// project-level PM work, so unlike Logos (general chief-of-staff) it's a
+// legitimate task assignee here, not just someone you ask questions.
+const assignableAgents = computed(() => store.agents.filter((a) => !a.is_orchestrator || a.id === 'atlas' || a.id === 'founder'))
+
+async function askAtlas() {
+  if (!pr.value) return
+  await store.openLogos('pm')
+  await store.ask(`Give me a status on ${pr.value.name}`)
+}
+
+// A "done" task with nothing attached is just an unverifiable claim — this
+// is what lets the Kanban card link straight to the actual output an agent
+// produced (via complete_task) instead of you having to hunt the Notes tab.
+const outputNoteByTask = computed(() => {
+  const map = {}
+  for (const n of store.projectNotes) {
+    if (n.task_id) map[n.task_id] = n
+  }
+  return map
+})
+
+const severityColor = { low: 'var(--mut2)', medium: 'var(--amb)', high: 'var(--red)', critical: 'var(--red)' }
+
+const showNewBug = ref(false)
+const newBug = ref({ title: '', severity: 'medium' })
+const creatingBug = ref(false)
+async function submitNewBug() {
+  if (!pr.value || !newBug.value.title.trim()) return
+  creatingBug.value = true
+  try {
+    await store.createBug({ title: newBug.value.title.trim(), projectId: pr.value.id, severity: newBug.value.severity })
+    newBug.value = { title: '', severity: 'medium' }
+    showNewBug.value = false
+  } finally {
+    creatingBug.value = false
+  }
+}
 
 function mkCard(t) {
   const a = store.agentById(t.agent_id)
@@ -60,7 +97,42 @@ function mkCard(t) {
     agentId: t.agent_id || '', agentName: a ? a.name : null, mono: a?.mono || '?', avBg: at.avBg, avColor: at.avColor, blocked: t.blocked,
     dueDate: t.due_date ? new Date(t.due_date).toLocaleDateString() : null,
     pendingApproval: pendingApproval ? pendingApproval.title : null,
+    outputNoteId: outputNoteByTask.value[t.id]?.id || null,
+    isBug: t.kind === 'bug', severity: t.severity, severityColor: severityColor[t.severity] || 'var(--mut2)',
   }
+}
+
+// Support cases — raised by an external MSP/customer, distinct from internal
+// tasks (a case has a reporter and its own status lifecycle). Kept as a
+// separate tab rather than folded into Kanban since "waiting on the customer"
+// isn't a task status and shouldn't be forced into looking like one.
+const caseStatuses = ['open', 'investigating', 'waiting', 'resolved']
+const openCaseCount = computed(() => store.supportCases.filter((c) => c.status !== 'resolved').length)
+
+const newCase = ref({ reporter: '', title: '', description: '', severity: 'medium' })
+const creatingCase = ref(false)
+async function submitNewCase() {
+  if (!pr.value || !newCase.value.reporter.trim() || !newCase.value.title.trim()) return
+  creatingCase.value = true
+  try {
+    await store.createSupportCase(pr.value.id, { ...newCase.value })
+    newCase.value = { reporter: '', title: '', description: '', severity: 'medium' }
+  } finally {
+    creatingCase.value = false
+  }
+}
+function setCaseStatus(c, status) {
+  store.updateSupportCase(c.id, { status })
+}
+function makeBugFromCase(c) {
+  store.createBugFromCase(c.id)
+}
+
+function viewOutput(noteId) {
+  store.setTab('notes')
+  nextTick(() => {
+    document.getElementById(`note-${noteId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  })
 }
 
 // Click-to-cycle stays as a quick single-step option alongside drag — native
@@ -194,10 +266,31 @@ const voyageAhead = computed(() => {
       </div>
     </div>
 
-    <div style="display:flex;gap:8px">
+    <div style="display:flex;gap:8px;align-items:center">
       <button v-for="tb in tabs" :key="tb.k" @click="store.setTab(tb.k)"
               style="padding:8px 16px;border-radius:9px;font-family:var(--sans);font-size:13px;font-weight:600;cursor:pointer"
               :style="{ border: `1px solid ${tb.bd}`, background: tb.bg, color: tb.color }">{{ tb.l }}</button>
+      <button v-if="store.detailTab === 'kanban'" class="new-bug-btn" @click="showNewBug = true">+ New bug</button>
+      <button class="ask-atlas-btn" :style="store.detailTab === 'kanban' ? '' : 'margin-left:auto'" @click="askAtlas">Ask Atlas</button>
+    </div>
+
+    <div v-if="showNewBug" class="modal-overlay" @click.self="showNewBug = false">
+      <div class="modal-box">
+        <div style="font-size:16px;font-weight:600;margin-bottom:14px">Report a bug</div>
+        <label class="field-label">Title</label>
+        <input v-model="newBug.title" class="field-input" placeholder="e.g. Sentinel Score not recalculating after DNS change" />
+        <label class="field-label">Severity</label>
+        <select v-model="newBug.severity" class="field-input">
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="critical">Critical</option>
+        </select>
+        <div style="display:flex;gap:8px;margin-top:16px">
+          <button class="btn-approve" :disabled="creatingBug" @click="submitNewBug">{{ creatingBug ? 'Creating…' : 'Create bug' }}</button>
+          <button class="btn-cancel" @click="showNewBug = false">Cancel</button>
+        </div>
+      </div>
     </div>
 
     <div v-if="store.detailTab === 'kanban'" style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px">
@@ -210,8 +303,12 @@ const voyageAhead = computed(() => {
         </div>
         <div v-for="(c, i) in col.cards" :key="i" class="kanban-card" :class="{ dragging: draggedTaskId === c.id }" title="Click to advance status · drag to move"
              draggable="true" @dragstart="onDragStart(c)" @dragend="onDragEnd" @click="cycleStatus(c)">
-          <div style="font-size:13px;font-weight:500;line-height:1.4">{{ c.title }}</div>
+          <div style="display:flex;align-items:center;gap:6px">
+            <span v-if="c.isBug" style="font-family:var(--mono);font-size:9px;font-weight:600;padding:2px 6px;border-radius:5px;background:var(--redbg)" :style="{ color: c.severityColor }">🐛 {{ c.severity || 'bug' }}</span>
+            <div style="font-size:13px;font-weight:500;line-height:1.4">{{ c.title }}</div>
+          </div>
           <div v-if="c.pendingApproval" style="font-family:var(--mono);font-size:9.5px;padding:3px 8px;border-radius:6px;background:var(--orgbg);color:var(--org2)">⏳ pending approval: {{ c.pendingApproval }}</div>
+          <div v-if="c.outputNoteId" class="output-link" @click.stop="viewOutput(c.outputNoteId)">📄 view output</div>
           <div style="display:flex;align-items:center;gap:8px">
             <span style="font-family:var(--mono);font-size:9px;font-weight:600;padding:2px 6px;border-radius:5px" :style="{ background: c.roleBg, color: c.roleColor }">{{ c.role }}</span>
             <span v-if="c.status === 'done'" style="font-family:var(--mono);font-size:9.5px;color:var(--mut2)">completed by {{ c.agentName || 'you' }}</span>
@@ -272,13 +369,53 @@ const voyageAhead = computed(() => {
       <div v-if="store.projectNotes.length === 0" style="border:1px dashed var(--border2);border-radius:14px;padding:32px;text-align:center;color:var(--mut);font-size:13px">
         No reference documents yet — this is where long-form material (marketing plans, specs) lives once an agent needs something to act on.
       </div>
-      <div v-for="n in store.projectNotes" :key="n.id" style="border:1px solid var(--border);border-radius:16px;background:var(--panel);padding:24px 28px">
+      <div v-for="n in store.projectNotes" :key="n.id" :id="`note-${n.id}`" style="border:1px solid var(--border);border-radius:16px;background:var(--panel);padding:24px 28px;scroll-margin-top:20px">
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;flex-wrap:wrap">
           <span style="font-family:var(--mono);font-size:10px;padding:2px 8px;border-radius:6px;background:var(--orgbg);color:var(--org2);font-weight:600">{{ n.category }}</span>
+          <span v-if="n.task_id" style="font-family:var(--mono);font-size:10px;padding:2px 8px;border-radius:6px;background:var(--workbg);color:var(--work2)">→ output of task #{{ n.task_id }}</span>
           <span style="font-family:var(--mono);font-size:11px;color:var(--mut2)">{{ new Date(n.created_at).toLocaleDateString() }}</span>
         </div>
         <h2 style="margin:0 0 14px;font-size:19px;font-weight:700">{{ n.title }}</h2>
         <div class="note-body">{{ n.body }}</div>
+      </div>
+    </div>
+
+    <div v-else-if="store.detailTab === 'support'" style="display:flex;flex-direction:column;gap:16px">
+      <div class="new-case-box">
+        <div style="font-family:var(--mono);font-size:11px;letter-spacing:.1em;color:var(--mut);margin-bottom:12px">LOG A NEW CASE</div>
+        <div style="display:grid;grid-template-columns:1fr 2fr auto;gap:10px;align-items:start">
+          <input v-model="newCase.reporter" class="field-input" placeholder="Reporting MSP" />
+          <input v-model="newCase.title" class="field-input" placeholder="What did they report?" />
+          <select v-model="newCase.severity" class="field-input" style="width:120px">
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="critical">Critical</option>
+          </select>
+        </div>
+        <textarea v-model="newCase.description" class="field-input field-textarea" style="margin-top:10px" placeholder="Description (optional)"></textarea>
+        <button class="btn-approve" style="margin-top:10px" :disabled="creatingCase" @click="submitNewCase">{{ creatingCase ? 'Logging…' : 'Log case' }}</button>
+      </div>
+
+      <div v-if="store.supportCases.length === 0" style="border:1px dashed var(--border2);border-radius:14px;padding:32px;text-align:center;color:var(--mut);font-size:13px">
+        No support cases logged for this project yet.
+      </div>
+      <div v-for="c in store.supportCases" :key="c.id" class="case-card">
+        <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap">
+          <span class="case-severity" :style="{ color: severityColor[c.severity] || 'var(--mut2)' }">{{ c.severity }}</span>
+          <span class="case-reporter">{{ c.reporter }}</span>
+          <span style="font-family:var(--mono);font-size:11px;color:var(--mut2)">{{ new Date(c.created_at).toLocaleDateString() }}</span>
+          <span class="case-status" :class="`status-${c.status}`">{{ c.status }}</span>
+        </div>
+        <div style="font-size:14px;font-weight:600;margin:8px 0 4px">{{ c.title }}</div>
+        <div v-if="c.description" style="font-size:13px;color:#c3c8dc;line-height:1.5;margin-bottom:10px">{{ c.description }}</div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <select class="assign-select-sm" :value="c.status" @change="setCaseStatus(c, $event.target.value)">
+            <option v-for="s in caseStatuses" :key="s" :value="s">{{ s }}</option>
+          </select>
+          <span v-if="c.linked_task_id" style="font-family:var(--mono);font-size:10.5px;padding:2px 8px;border-radius:6px;background:var(--redbg);color:var(--red)">🐛 bug #{{ c.linked_task_id }} created</span>
+          <button v-else class="make-bug-btn" @click="makeBugFromCase(c)">Create bug from this case</button>
+        </div>
       </div>
     </div>
 
@@ -326,6 +463,34 @@ const voyageAhead = computed(() => {
 </template>
 
 <style scoped>
+.ask-atlas-btn{margin-left:auto;padding:8px 16px;border-radius:9px;font-family:var(--sans);font-size:13px;font-weight:600;cursor:pointer;border:1px solid var(--workbd);background:var(--workbg);color:var(--work2)}
+.ask-atlas-btn:hover{filter:brightness(1.1)}
+.new-bug-btn{margin-left:auto;padding:8px 16px;border-radius:9px;font-family:var(--sans);font-size:13px;font-weight:600;cursor:pointer;border:1px solid var(--redbd);background:var(--redbg);color:var(--red)}
+.new-bug-btn:hover{filter:brightness(1.1)}
+
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:100}
+.modal-box{width:420px;max-width:90vw;border:1px solid var(--border2);border-radius:16px;background:var(--panel);padding:22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.field-label{display:block;font-family:var(--mono);font-size:10px;letter-spacing:.06em;color:var(--mut2);margin:14px 0 6px}
+.field-label:first-of-type{margin-top:0}
+.field-input{width:100%;box-sizing:border-box;border-radius:9px;border:1px solid var(--border2);background:var(--bg2);color:var(--tx);font-family:var(--sans);font-size:13px;padding:9px 11px;outline:none}
+.field-input:focus{border-color:var(--org)}
+.field-textarea{min-height:60px;resize:vertical;font-family:var(--sans)}
+.btn-approve{padding:8px 15px;border-radius:9px;border:1px solid rgba(75,217,154,.35);background:rgba(75,217,154,.13);color:var(--grn);font-family:var(--sans);font-size:13px;font-weight:600;cursor:pointer}
+.btn-approve:hover{background:rgba(75,217,154,.22)}
+.btn-approve:disabled{opacity:.6;cursor:default}
+.btn-cancel{padding:8px 15px;border-radius:9px;border:1px solid var(--border2);background:transparent;color:var(--mut);font-family:var(--sans);font-size:12.5px;cursor:pointer}
+
+.new-case-box{border:1px solid var(--border);border-radius:16px;background:var(--panel);padding:20px 22px}
+.case-card{border:1px solid var(--border);border-radius:14px;background:var(--panel);padding:16px 18px}
+.case-severity{font-family:var(--mono);font-size:9.5px;font-weight:600;text-transform:uppercase;padding:2px 8px;border-radius:6px;background:rgba(255,255,255,.06)}
+.case-reporter{font-size:13.5px;font-weight:600}
+.case-status{font-family:var(--mono);font-size:9.5px;padding:2px 8px;border-radius:6px;margin-left:auto;text-transform:uppercase}
+.status-open{background:var(--orgbg);color:var(--org2)}
+.status-investigating{background:var(--workbg);color:var(--work2)}
+.status-waiting{background:rgba(245,196,81,.12);color:var(--amb)}
+.status-resolved{background:rgba(75,217,154,.13);color:var(--grn)}
+.make-bug-btn{font-family:var(--mono);font-size:10.5px;padding:3px 10px;border-radius:6px;border:1px solid var(--redbd);background:var(--redbg);color:var(--red);cursor:pointer}
+.make-bug-btn:hover{filter:brightness(1.15)}
 .kanban-col{border:1px solid var(--border);border-radius:14px;background:var(--bg2);padding:14px;display:flex;flex-direction:column;gap:10px;transition:border-color .12s,background .12s}
 .kanban-col.drag-over{border-color:var(--work);background:var(--workbg)}
 .kanban-card{border:1px solid var(--border);border-radius:11px;background:var(--panel);padding:13px 14px;display:flex;flex-direction:column;gap:9px;cursor:pointer}
@@ -333,6 +498,8 @@ const voyageAhead = computed(() => {
 .kanban-card.dragging{opacity:.4}
 .assign-select-sm{height:20px;padding:0 4px;border-radius:5px;border:1px solid var(--border2);background:var(--bg2);color:var(--mut);font-family:var(--sans);font-size:10px;outline:none;max-width:110px;cursor:pointer}
 .assign-select-sm:hover{border-color:var(--work)}
+.output-link{font-family:var(--mono);font-size:9.5px;padding:3px 8px;border-radius:6px;background:var(--workbg);color:var(--work2);cursor:pointer;width:fit-content}
+.output-link:hover{filter:brightness(1.15)}
 .note-body{white-space:pre-wrap;font-size:13.5px;line-height:1.65;color:#cfd3e4}
 
 .voyage-port{position:relative;display:flex;flex-direction:column;align-items:center;width:180px;flex-shrink:0;padding-top:6px}

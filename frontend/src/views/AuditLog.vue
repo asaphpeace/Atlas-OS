@@ -56,7 +56,8 @@ function linkedTask(ev) {
         <option value="">All event types</option>
         <option v-for="t in TAGS" :key="t" :value="t">{{ t }}</option>
       </select>
-      <span v-if="store.auditFilter.agentId || store.auditFilter.tag" class="clear-filter" @click="store.setAuditFilter({ agentId: null, tag: null })">clear filters ×</span>
+      <span v-if="store.auditFilter.taskId" class="task-filter-chip">Task #{{ store.auditFilter.taskId }}</span>
+      <span v-if="store.auditFilter.agentId || store.auditFilter.tag || store.auditFilter.taskId" class="clear-filter" @click="store.setAuditFilter({ agentId: null, tag: null, taskId: null })">clear filters ×</span>
     </div>
 
     <div style="border:1px solid var(--border);border-radius:16px;background:var(--panel);overflow:hidden">
@@ -83,7 +84,11 @@ function linkedTask(ev) {
             </div>
             <div v-else-if="linkedTask(ev)" class="detail-block">
               <span class="detail-label">LINKED TASK</span>
-              <div>{{ linkedTask(ev).title }} · {{ linkedTask(ev).status }}</div>
+              <div>#{{ linkedTask(ev).id }} — {{ linkedTask(ev).title }} · {{ linkedTask(ev).status }}</div>
+            </div>
+            <div v-else-if="ev.task_id" class="detail-block">
+              <span class="detail-label">LINKED TASK</span>
+              <div>#{{ ev.task_id }} (no longer in the active task list)</div>
             </div>
             <div v-else style="color:var(--mut);font-size:12.5px">No additional detail linked to this event.</div>
           </template>
@@ -96,6 +101,7 @@ function linkedTask(ev) {
 
 <style scoped>
 .filter-select{height:34px;padding:0 10px;border-radius:8px;border:1px solid var(--border2);background:var(--panel);color:var(--tx);font-family:var(--sans);font-size:12.5px;outline:none}
+.task-filter-chip{display:flex;align-items:center;font-family:var(--mono);font-size:11.5px;color:var(--work2);background:var(--workbg);border:1px solid var(--workbd);padding:0 10px;border-radius:8px}
 .clear-filter{display:flex;align-items:center;font-family:var(--mono);font-size:11.5px;color:var(--mut);cursor:pointer}
 .clear-filter:hover{color:var(--tx)}
 .audit-row{display:flex;gap:16px;padding:15px 20px;border-bottom:1px solid var(--border);cursor:pointer}
