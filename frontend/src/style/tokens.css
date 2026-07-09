@@ -1,0 +1,36 @@
+/* Design tokens transcribed verbatim from the original Jarvis-v2.html mockup
+   (kept as the design reference under that filename; app itself is Atlas OS).
+   Do not introduce new colors/spacing here — extend, don't replace. */
+:root{
+  --bg:#10121b; --bg2:#161a27; --panel:#1b1f2e; --panel2:#232838; --panel3:#2c334a;
+  --border:rgba(255,255,255,.09); --border2:rgba(255,255,255,.17);
+  --tx:#eef0f8; --mut:#a2a8c0; --mut2:#71779a;
+  --org:#9a8cff; --org2:#b8adff; --orgbg:rgba(154,140,255,.15); --orgbd:rgba(154,140,255,.42);
+  --work:#3ad9c9; --work2:#77e8dd; --workbg:rgba(58,217,201,.14); --workbd:rgba(58,217,201,.4);
+  --grn:#4bd99a; --amb:#f5c451; --red:#ff7a7a; --redbg:rgba(255,122,122,.10); --redbd:rgba(255,122,122,.34);
+  --sans:'Space Grotesk',system-ui,sans-serif; --mono:'IBM Plex Mono',ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+#app{height:100vh}
+body{background:var(--bg);color:var(--tx);font-family:var(--sans);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+a{color:var(--work)}
+a:hover{color:var(--work2)}
+::selection{background:rgba(154,140,255,.32)}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:rgba(255,255,255,.09);border-radius:8px;border:2px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:rgba(255,255,255,.18);background-clip:padding-box}
+
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.28}}
+@keyframes ring{0%{box-shadow:0 0 0 0 rgba(154,140,255,.5)}100%{box-shadow:0 0 0 12px rgba(154,140,255,0)}}
+@keyframes ringw{0%{box-shadow:0 0 0 0 rgba(58,217,201,.5)}100%{box-shadow:0 0 0 12px rgba(58,217,201,0)}}
+@keyframes slideIn{from{transform:translateX(24px);opacity:0}to{transform:translateX(0);opacity:1}}
+@keyframes fadeUp{from{transform:translateY(10px);opacity:0}to{transform:translateY(0);opacity:1}}
+
+/* Shared interactive-element utility classes (the original used a DC-runtime-only
+   `style-hover="..."` attribute; these are the real-CSS equivalent). */
+.btn{cursor:pointer;font-family:var(--sans)}
+.card-hover:hover{border-color:var(--border2)!important;background:var(--panel2)!important}
+.border-hover:hover{border-color:var(--border2)!important}
+.close-btn{width:30px;height:30px;border-radius:8px;border:1px solid var(--border);background:none;color:var(--mut);cursor:pointer;font-size:16px;line-height:1}
+.close-btn:hover{color:var(--tx);border-color:var(--border2)}

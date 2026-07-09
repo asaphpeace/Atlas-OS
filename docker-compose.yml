@@ -1,0 +1,50 @@
+services:
+  db:
+    image: postgres:16
+    container_name: atlas-os-db
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: jarvis
+    ports:
+      - "5435:5432"
+    volumes:
+      - atlas-os-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    container_name: atlas-os-backend
+    environment:
+      DATABASE_URL: postgresql+psycopg2://postgres:postgres@db:5432/jarvis
+      CORS_ORIGINS: http://localhost:5180
+      # Docker Desktop bind mounts on Windows don't reliably forward inotify
+      # events, so uvicorn --reload silently misses host-side edits without this.
+      WATCHFILES_FORCE_POLLING: "true"
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    container_name: atlas-os-frontend
+    environment:
+      PROXY_TARGET: http://backend:8000
+      USE_POLLING: "true"
+    ports:
+      - "5180:5180"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+
+volumes:
+  atlas-os-db-data:
