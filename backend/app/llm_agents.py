@@ -21,6 +21,7 @@ import json
 import logging
 import os
 import re
+from datetime import datetime, timezone
 
 from anthropic import Anthropic
 from sqlalchemy.orm import Session
@@ -301,6 +302,34 @@ DEFAULT_EXEC_EFFORT = "medium"
 
 def _effort_for_agent(agent_id: str) -> str:
     return EFFORT_BY_ROLE.get(agent_id, DEFAULT_EXEC_EFFORT)
+
+
+# Real $ cost for MODEL (claude-sonnet-5) — update if MODEL ever changes.
+# Anthropic's intro rate runs through 2026-08-31; falls back to the standard
+# rate automatically after that so a stored cost stays accurate without a
+# code change on that date. Cache read/write multipliers are off the input
+# rate (0.1x read, 1.25x write at the 5-min TTL) — this app doesn't set
+# cache_control today so those are always 0 in practice, but the math stays
+# correct if that changes.
+_SONNET5_INTRO_CUTOFF = datetime(2026, 8, 31, tzinfo=timezone.utc)
+_SONNET5_STANDARD_PRICE_PER_MTOK = {"input": 3.00, "output": 15.00}
+_SONNET5_INTRO_PRICE_PER_MTOK = {"input": 2.00, "output": 10.00}
+
+
+def _sonnet5_price_per_mtok() -> dict:
+    now = datetime.now(timezone.utc)
+    return _SONNET5_INTRO_PRICE_PER_MTOK if now < _SONNET5_INTRO_CUTOFF else _SONNET5_STANDARD_PRICE_PER_MTOK
+
+
+def _usd_cost(usage: dict) -> float:
+    price = _sonnet5_price_per_mtok()
+    cost = (
+        usage["input_tokens"] / 1_000_000 * price["input"]
+        + usage["output_tokens"] / 1_000_000 * price["output"]
+        + usage["cache_read_input_tokens"] / 1_000_000 * price["input"] * 0.1
+        + usage["cache_creation_input_tokens"] / 1_000_000 * price["input"] * 1.25
+    )
+    return round(cost, 6)
 
 
 _PORTFOLIO_CONTEXT = """The portfolio: Sentinel (an email security SaaS for MSPs, actually deployed), \
@@ -628,10 +657,11 @@ def _stream_completion(client: Anthropic, agent_id: str, task_id: int, **create_
         "thinking_chars": len(thinking_text),
         "thinking_preview": preview,
     }
+    usage_dict["usd_cost"] = _usd_cost(usage_dict)
     logger.info(
-        "[%s] execute_task(%s) usage: input=%d output=%d cache_read=%d cache_write=%d",
+        "[%s] execute_task(%s) usage: input=%d output=%d cache_read=%d cache_write=%d cost=$%.6f",
         agent_id, task_id, usage_dict["input_tokens"], usage_dict["output_tokens"],
-        usage_dict["cache_read_input_tokens"], usage_dict["cache_creation_input_tokens"],
+        usage_dict["cache_read_input_tokens"], usage_dict["cache_creation_input_tokens"], usage_dict["usd_cost"],
     )
     return message, usage_dict
 
@@ -715,14 +745,14 @@ def execute_task(task_id: int, db: Session) -> models.ProjectNote:
         usage_totals = {
             "input_tokens": 0, "output_tokens": 0,
             "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
-            "thinking_chars": 0,
+            "thinking_chars": 0, "usd_cost": 0.0,
         }
         thinking_previews: list[str] = []
         iterations = 0
         for _ in range(MAX_TOOL_ITERATIONS):
             iterations += 1
             resp, call_usage = _stream_completion(client, agent.id, task.id, **create_kwargs)
-            for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "thinking_chars"):
+            for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "thinking_chars", "usd_cost"):
                 usage_totals[key] += call_usage[key]
             if call_usage["thinking_preview"]:
                 thinking_previews.append(call_usage["thinking_preview"])
@@ -756,6 +786,7 @@ def execute_task(task_id: int, db: Session) -> models.ProjectNote:
     usage_totals["effort"] = _effort_for_agent(agent.id)
     usage_totals["iterations"] = iterations
     usage_totals["thinking_preview"] = " ||| ".join(thinking_previews)[:1500]
+    usage_totals["usd_cost"] = round(usage_totals["usd_cost"], 6)
 
     note_body = schemas.ProjectNoteCreate(
         title=f"{task.title} — output", category="task_output", body=output, task_id=task.id,

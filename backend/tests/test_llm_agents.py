@@ -48,6 +48,26 @@ class _FakeStream:
         return self._final
 
 
+# --- usd cost math ---
+
+def test_usd_cost_uses_current_price_per_mtok_for_input_and_output():
+    price = llm_agents._sonnet5_price_per_mtok()
+    usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    assert llm_agents._usd_cost(usage) == round(price["input"] + price["output"], 6)
+
+
+def test_usd_cost_applies_cache_read_and_write_multipliers():
+    price = llm_agents._sonnet5_price_per_mtok()
+    usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 1_000_000}
+    expected = round(price["input"] * 0.1 + price["input"] * 1.25, 6)
+    assert llm_agents._usd_cost(usage) == expected
+
+
+def test_usd_cost_zero_usage_is_zero():
+    usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    assert llm_agents._usd_cost(usage) == 0.0
+
+
 # --- per-role tool registry ---
 
 def test_tools_for_agent_returns_only_registered_tools():
@@ -187,6 +207,11 @@ def test_execute_task_persists_usage_on_done_audit_event(db, agent_factory, proj
     assert event.usage["output_tokens"] == 200
     assert event.usage["cache_read_input_tokens"] == 5
     assert event.usage["cache_creation_input_tokens"] == 7
+    # Not an exact value on purpose — Sonnet 5 intro pricing lapses on a real
+    # calendar date this codebase branches on; asserting a hardcoded number
+    # would silently start failing the day that pricing changes.
+    assert isinstance(event.usage["usd_cost"], float)
+    assert event.usage["usd_cost"] > 0
     assert event.usage["model"] == llm_agents.MODEL
     assert event.usage["effort"] == llm_agents._effort_for_agent("content")
     assert event.usage["iterations"] == 1

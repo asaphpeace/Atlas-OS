@@ -9,6 +9,19 @@ const store = useAppStore()
 
 const TAGS = ['approved', 'rejected', 'self-report', 'assigned', 'clean', 'auto', 'phase', 'gated']
 
+// Manually-maintained approximation, not a live FX feed — this is an
+// internal cost-visibility tool, not a billing system, so a periodically
+// updated constant is enough. Update if the rand moves meaningfully.
+const ZAR_PER_USD = 18.5
+
+function formatUsd(v) {
+  return `$${(v ?? 0).toFixed(4)}`
+}
+
+function formatZar(v) {
+  return `R${((v ?? 0) * ZAR_PER_USD).toFixed(2)}`
+}
+
 const audit = computed(() => store.audit.map((e) => {
   const t = tone(e.tone)
   return { ...e, avBg: t.avBg, avColor: t.avColor, tagBg: t.tagBg, tagColor: t.tagColor, timeLabel: hhmm(e.created_at) }
@@ -107,6 +120,11 @@ function linkedTask(ev) {
       <div class="modal-box usage-modal">
         <div style="font-size:16px;font-weight:600;margin-bottom:2px">Model usage</div>
         <div style="font-family:var(--mono);font-size:11.5px;color:var(--mut2);margin-bottom:16px">{{ usageModalEvent.text }}</div>
+        <div class="usage-cost-row">
+          <div class="usage-tile usage-cost-tile"><span class="detail-label">COST (USD)</span><div class="usage-num usage-cost-num">{{ formatUsd(usageModalEvent.usage.usd_cost) }}</div></div>
+          <div class="usage-tile usage-cost-tile"><span class="detail-label">COST (ZAR, approx.)</span><div class="usage-num usage-cost-num">{{ formatZar(usageModalEvent.usage.usd_cost) }}</div></div>
+        </div>
+        <div style="font-family:var(--mono);font-size:9.5px;color:var(--mut2);margin:-8px 0 14px">at ~R{{ ZAR_PER_USD.toFixed(2) }}/$ — not live FX, real Anthropic rate card</div>
         <div class="usage-grid">
           <div class="usage-tile"><span class="detail-label">INPUT TOKENS</span><div class="usage-num">{{ usageModalEvent.usage.input_tokens }}</div></div>
           <div class="usage-tile"><span class="detail-label">OUTPUT TOKENS</span><div class="usage-num">{{ usageModalEvent.usage.output_tokens }}</div></div>
@@ -143,6 +161,9 @@ function linkedTask(ev) {
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:100}
 .modal-box{width:420px;max-width:90vw;border:1px solid var(--border2);border-radius:16px;background:var(--panel);padding:22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.4)}
 .usage-modal{width:480px}
+.usage-cost-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px}
+.usage-cost-tile{background:var(--workbg);border-color:var(--workbd)}
+.usage-cost-num{font-size:19px;color:var(--work2)}
 .usage-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
 .usage-tile{border:1px solid var(--border);border-radius:9px;background:var(--bg2);padding:9px 10px}
 .usage-num{font-family:var(--mono);font-size:15px;font-weight:600;margin-top:2px}
