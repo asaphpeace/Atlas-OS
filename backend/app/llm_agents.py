@@ -579,21 +579,54 @@ def get_reply(agent_id: str, user_text: str, history: list[models.ChatMessage], 
     ]
     messages.append({"role": "user", "content": user_text})
 
+    # Real spend for this turn — chat used to be a cost black hole, tracked
+    # nowhere at all. Accumulated across every real API call in the loop
+    # below (a tool-calling turn makes more than one) and written out as a
+    # "chat" audit event once the turn resolves, single exit point at the
+    # bottom, so every branch (normal reply, blocked claim, truncation,
+    # error) that actually spent real tokens gets that spend recorded —
+    # a branch that never made a call (no API key) has nothing to record.
+    usage_totals = {
+        "input_tokens": 0, "output_tokens": 0,
+        "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "usd_cost": 0.0,
+    }
+    thinking_previews: list[str] = []
+    thinking_chars = 0
+    iterations = 0
+    reply = None
+
     try:
         tool_called_this_turn = False
         for _ in range(MAX_TOOL_ITERATIONS):
             resp = client.messages.create(
                 model=MODEL, max_tokens=MAX_TOKENS, system=system, messages=messages, tools=TOOLS,
+                thinking={"type": "adaptive", "display": "summarized"},
             )
-            logger.info("[%s] stop_reason=%s", agent_id, resp.stop_reason)
+            call_usage = {
+                "input_tokens": resp.usage.input_tokens,
+                "output_tokens": resp.usage.output_tokens,
+                "cache_read_input_tokens": getattr(resp.usage, "cache_read_input_tokens", 0) or 0,
+                "cache_creation_input_tokens": getattr(resp.usage, "cache_creation_input_tokens", 0) or 0,
+            }
+            call_usage["usd_cost"] = _usd_cost(call_usage)
+            for key in usage_totals:
+                usage_totals[key] += call_usage[key]
+            iterations += 1
+            thinking_text = "".join(b.thinking for b in resp.content if b.type == "thinking")
+            if thinking_text:
+                thinking_chars += len(thinking_text)
+                thinking_previews.append(thinking_text[:500] + ("..." if len(thinking_text) > 500 else ""))
+
+            logger.info("[%s] stop_reason=%s cost=$%.6f", agent_id, resp.stop_reason, call_usage["usd_cost"])
             if resp.stop_reason == "max_tokens":
                 # Cut off mid-response — text so far may describe an action that
                 # never actually happened (the tool_use block that would have
                 # proven it never got emitted). Never pass this off as a normal
                 # complete answer.
                 logger.warning("[%s] response truncated at max_tokens — discarding, may be incomplete/misleading", agent_id)
-                return (f"{agent['name']} ran out of room mid-response and got cut off before finishing — "
+                reply = (f"{agent['name']} ran out of room mid-response and got cut off before finishing — "
                         "whatever it said may not have actually happened. Try again, maybe with a narrower ask.")
+                break
             if resp.stop_reason != "tool_use":
                 text = "".join(b.text for b in resp.content if b.type == "text").strip()
                 if not tool_called_this_turn and any(p.search(text) for p in _UNVERIFIED_ACTION_CLAIMS):
@@ -603,10 +636,12 @@ def get_reply(agent_id: str, user_text: str, history: list[models.ChatMessage], 
                     # this phrasing = fabricated claim, caught mechanically
                     # since the prompt rule alone didn't reliably prevent it.
                     logger.warning("[%s] blocked a suspected fabricated action claim (no tool call this turn): %r", agent_id, text[:200])
-                    return (f"{agent['name']} was about to claim something was created/proposed, but never "
+                    reply = (f"{agent['name']} was about to claim something was created/proposed, but never "
                             "actually called the tool this turn — that would have been a false claim, not a "
                             "real action. Ask again and it should actually call the tool this time.")
-                return text or "..."
+                else:
+                    reply = text or "..."
+                break
 
             tool_called_this_turn = True
             messages.append({"role": "assistant", "content": resp.content})
@@ -618,11 +653,31 @@ def get_reply(agent_id: str, user_text: str, history: list[models.ChatMessage], 
                         "type": "tool_result", "tool_use_id": block.id, "content": json.dumps(result),
                     })
             messages.append({"role": "user", "content": tool_results})
-
-        return (f"{agent['name']} made too many tool calls in a row without landing on an answer — "
-                "something's off, worth checking the backend logs.")
+        else:
+            reply = (f"{agent['name']} made too many tool calls in a row without landing on an answer — "
+                    "something's off, worth checking the backend logs.")
     except Exception as e:
-        return f"{agent['name']} hit an error talking to the real model: {type(e).__name__}: {e}"
+        reply = f"{agent['name']} hit an error talking to the real model: {type(e).__name__}: {e}"
+
+    if iterations > 0:
+        usage_totals["usd_cost"] = round(usage_totals["usd_cost"], 6)
+        usage_totals["model"] = MODEL
+        usage_totals["iterations"] = iterations
+        usage_totals["thinking_chars"] = thinking_chars
+        usage_totals["thinking_preview"] = " ||| ".join(thinking_previews)[:1500]
+        agent_row = db.get(models.Agent, agent_id)
+        db.add(models.AuditEvent(
+            # FK-safe: agent_id is only set when the row genuinely exists — in
+            # production logos/atlas are always seeded, but several tests call
+            # get_reply without bothering to create the agent row, and this
+            # audit write shouldn't force every one of them to.
+            agent_id=agent_id if agent_row else None, mono=agent_row.mono if agent_row else "",
+            text=f"{agent['name']} replied in chat", agent_label=f"{agent['name']} · chat",
+            tag="chat", tone="mut", usage=usage_totals,
+        ))
+        db.commit()
+
+    return reply
 
 
 def _stream_completion(client: Anthropic, agent_id: str, task_id: int, **create_kwargs):

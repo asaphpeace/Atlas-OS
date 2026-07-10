@@ -276,6 +276,39 @@ def test_execute_task_empty_output_raises(db, agent_factory, project_factory, ta
     assert "no actual content" in exc.value.detail
 
 
+# --- get_reply: real chat spend is now tracked, not a black hole ---
+
+def test_get_reply_logs_chat_usage_as_audit_event(db, agent_factory, monkeypatch):
+    from app import models
+    agent_factory(id="atlas", name="Atlas", is_orchestrator=True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    usage = SimpleNamespace(input_tokens=500, output_tokens=80, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    fake_client = SimpleNamespace(messages=SimpleNamespace(
+        create=lambda **kw: _resp("end_turn", [_text_block("2 pending approvals right now.")], usage=usage)
+    ))
+    with patch.object(llm_agents, "Anthropic", return_value=fake_client):
+        llm_agents.get_reply("atlas", "what's pending?", [], db)
+
+    event = (
+        db.query(models.AuditEvent)
+        .filter(models.AuditEvent.agent_id == "atlas", models.AuditEvent.tag == "chat")
+        .order_by(models.AuditEvent.id.desc())
+        .first()
+    )
+    assert event is not None and event.usage is not None
+    assert event.usage["input_tokens"] == 500
+    assert event.usage["output_tokens"] == 80
+    assert event.usage["iterations"] == 1
+    assert event.usage["usd_cost"] > 0
+
+
+def test_get_reply_logs_no_audit_event_without_api_key(db, monkeypatch):
+    from app import models
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    llm_agents.get_reply("atlas", "hi", [], db)
+    assert db.query(models.AuditEvent).filter(models.AuditEvent.tag == "chat").count() == 0
+
+
 # --- get_reply: mechanical backstop against fabricated "approval proposed" claims ---
 # Regression coverage for a real production incident: Atlas replied "Approval
 # proposed (id `f21a2ee6`)" (and later `bd4a2536`) on turns where stop_reason was

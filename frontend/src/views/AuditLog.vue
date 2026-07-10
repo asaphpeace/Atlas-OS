@@ -7,7 +7,7 @@ import { api } from '../api'
 
 const store = useAppStore()
 
-const TAGS = ['approved', 'rejected', 'self-report', 'assigned', 'clean', 'auto', 'phase', 'gated']
+const TAGS = ['approved', 'rejected', 'self-report', 'assigned', 'status', 'chat', 'clean', 'auto', 'phase', 'gated']
 
 // Manually-maintained approximation, not a live FX feed — this is an
 // internal cost-visibility tool, not a billing system, so a periodically
