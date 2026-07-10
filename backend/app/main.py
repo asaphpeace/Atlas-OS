@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import Base, engine
-from .routers import agents, projects, approvals, audit, market, chat, feedback, tasks
+from .routers import agents, projects, approvals, audit, market, chat, feedback, tasks, support_cases
 
 load_dotenv()
 
@@ -30,6 +30,7 @@ app.include_router(market.router)
 app.include_router(chat.router)
 app.include_router(feedback.router)
 app.include_router(tasks.router)
+app.include_router(support_cases.router)
 
 
 @app.get("/api/health")

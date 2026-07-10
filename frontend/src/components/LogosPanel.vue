@@ -1,9 +1,11 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useAppStore } from '../store'
+import { speak, speechSupported, stopSpeaking } from '../lib/speech'
 
 const store = useAppStore()
 const chatRef = ref(null)
+const autoSpeak = ref(false)
 
 const pm = computed(() => store.chatContext === 'pm')
 const speakerAgentId = computed(() => (pm.value ? 'atlas' : 'logos'))
@@ -40,9 +42,18 @@ function feedback(messageId, rating) {
   store.submitFeedback({ agentId: speakerAgentId.value, rating, contextType: 'chat_message', contextId: String(messageId) })
 }
 
+function speakMessage(text) {
+  speak(text, speakerAgentId.value)
+}
+
 watch(() => store.messages.length, () => {
   nextTick(() => { if (chatRef.value) chatRef.value.scrollTop = chatRef.value.scrollHeight })
+  const latest = store.messages[store.messages.length - 1]
+  if (autoSpeak.value && latest && latest.role !== 'user') speakMessage(latest.text)
 })
+
+watch(() => store.chatContext, stopSpeaking) // don't let Atlas talk over Logos mid-switch
+onUnmounted(stopSpeaking)
 </script>
 
 <template>
@@ -54,6 +65,7 @@ watch(() => store.messages.length, () => {
         <div style="font-size:15px;font-weight:600">{{ chatName }}</div>
         <div style="font-family:var(--mono);font-size:11px;color:var(--work);display:flex;align-items:center;gap:6px"><span style="width:6px;height:6px;border-radius:50%;background:var(--work);animation:pulse 2s infinite"></span>{{ chatStatus }}</div>
       </div>
+      <button v-if="speechSupported()" class="voice-toggle" :class="{ active: autoSpeak }" :title="autoSpeak ? 'Auto-speak on — click to mute' : 'Auto-speak off — click to hear replies aloud'" @click="autoSpeak = !autoSpeak; if (!autoSpeak) stopSpeaking()">{{ autoSpeak ? '🔊' : '🔇' }}</button>
       <button class="close-btn" @click="store.closeLogos()">×</button>
     </div>
     <div ref="chatRef" style="flex:1;overflow-y:auto;padding:20px;display:flex;flex-direction:column;gap:14px">
@@ -63,6 +75,7 @@ watch(() => store.messages.length, () => {
         <div style="display:flex;align-items:center;gap:8px;padding:0 4px">
           <span style="font-family:var(--mono);font-size:9.5px;color:var(--mut2)">{{ m.who }}</span>
           <span v-if="m.role !== 'user'" style="display:flex;gap:4px">
+            <button v-if="speechSupported()" class="fb-btn" title="Read aloud" @click="speakMessage(m.text)">🔊</button>
             <button class="fb-btn" title="Good response" @click="feedback(m.id, 'up')">👍</button>
             <button class="fb-btn" title="Needs improvement" @click="feedback(m.id, 'down')">👎</button>
           </span>
@@ -82,6 +95,9 @@ watch(() => store.messages.length, () => {
 <style scoped>
 .fb-btn{border:none;background:none;cursor:pointer;font-size:11px;opacity:.55;line-height:1;padding:2px}
 .fb-btn:hover{opacity:1}
+.voice-toggle{border:1px solid var(--border2);background:var(--panel2);border-radius:9px;width:32px;height:32px;cursor:pointer;font-size:14px;opacity:.6;flex-shrink:0}
+.voice-toggle:hover{opacity:1}
+.voice-toggle.active{opacity:1;border-color:var(--work)}
 .prompt-btn{font-family:var(--sans);font-size:12px;padding:7px 12px;border-radius:20px;border:1px solid var(--border2);background:var(--panel2);color:var(--mut);cursor:pointer}
 .prompt-btn:hover{color:var(--tx);border-color:var(--org)}
 .chat-input{flex:1;height:44px;padding:0 15px;border-radius:12px;border:1px solid var(--border2);background:var(--bg2);color:var(--tx);font-family:var(--sans);font-size:14px;outline:none}

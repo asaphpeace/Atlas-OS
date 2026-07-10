@@ -147,6 +147,11 @@ def run():
             m.MarketPlugin(id="pmm", mono="PMM", name="Product Marketer", category="Marketing",
                            desc="Owns positioning, competitive differentiation, and sales-enablement material.",
                            meta="not yet installed", tone="amber"),
+            m.MarketPlugin(id="sales", mono="SAL", name="Sales & Business Development", category="Revenue",
+                           desc="Runs the actual sales process — demos, proposals, closing — and owns the go-to-market "
+                                "execution plan that turns positioning into real pipeline and revenue. Distinct from "
+                                "Channel Partner Manager (MSP recruitment) and Customer Success (post-sale retention).",
+                           meta="not yet installed", tone="grn"),
             m.MarketPlugin(id="channel", mono="CHN", name="Channel Partner Manager", category="Revenue",
                            desc="Recruits and enables MSP partners — the highest-leverage gap given the MSP-first go-to-market.",
                            meta="not yet installed", tone="grn"),

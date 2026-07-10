@@ -6,7 +6,7 @@ import { timeAgo } from '../lib/format'
 
 const store = useAppStore()
 
-const agents = computed(() => store.agents.filter((a) => !a.is_orchestrator).map(decorateAgent))
+const agents = computed(() => store.agents.filter((a) => !a.is_orchestrator || a.id === 'founder').map(decorateAgent))
 
 const columns = computed(() => agents.value.map((a) => ({
   agent: a,

@@ -1,17 +1,56 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { useAppStore } from '../store'
 import { decorateAgent } from '../lib/tone'
 import { hhmm } from '../lib/format'
 import FeedbackForm from './FeedbackForm.vue'
 
 const store = useAppStore()
+const executingTaskId = ref(null)
+const executeError = ref('')
+const autoExecuteError = ref('')
 
 const agent = computed(() => (store.agentDetail ? decorateAgent(store.agentDetail) : null))
+
+// Real tasks for this agent, not the static tasks_today/week_actions columns
+// on the Agent row itself (never updated when work is actually assigned or
+// completed) — this is what was missing that made "manage agent" show no
+// tasks at all.
+const agentTasks = computed(() => {
+  if (!agent.value) return []
+  return store.tasks
+    .filter((t) => t.agent_id === agent.value.id)
+    .map((t) => ({
+      ...t,
+      projectName: store.projects.find((p) => p.id === t.project_id)?.name || 'General',
+      dot: t.status === 'done' ? 'var(--grn)' : t.status === 'doing' ? 'var(--work)' : 'var(--mut2)',
+    }))
+})
+const openTaskCount = computed(() => agentTasks.value.filter((t) => t.status !== 'done').length)
+
+// Real completion rate (done / total of this agent's actual tasks) instead
+// of the static success_rate column, which is always "—" and never updates.
+// Dash when nothing's been assigned yet — 0% would misleadingly read as a
+// track record of failure rather than "no data."
+const completionRate = computed(() => {
+  const total = agentTasks.value.length
+  if (!total) return '—'
+  const done = agentTasks.value.filter((t) => t.status === 'done').length
+  return `${Math.round((done / total) * 100)}%`
+})
+
+// Real "this week" — audit events actually attributed to this agent in the
+// last 7 days, not the static week_actions column (never updated).
+const thisWeekCount = computed(() => {
+  if (!agent.value) return 0
+  const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000
+  return store.audit.filter((a) => a.agent_id === agent.value.id && new Date(a.created_at).getTime() >= weekAgo).length
+})
+
 const metrics = computed(() => (agent.value ? [
-  { label: 'tasks today', value: `${agent.value.tasks_today}` },
-  { label: 'success rate', value: agent.value.success_rate },
-  { label: 'this week', value: `${agent.value.week_actions}` },
+  { label: 'open tasks', value: `${openTaskCount.value}` },
+  { label: 'completion rate', value: completionRate.value },
+  { label: 'this week', value: `${thisWeekCount.value}` },
 ] : []))
 const pauseLabel = computed(() => (agent.value?.paused ? 'Resume agent' : 'Pause agent'))
 
@@ -20,6 +59,46 @@ async function directViaLogos() {
   store.closeAgent()
   await store.openLogos('cos')
   await store.ask(`Direct ${name} on my behalf`)
+}
+
+// Done tasks may have a real output note attached (via complete_task) — jump
+// to it. AgentDetailPanel spans tasks across arbitrary projects, so notes
+// aren't preloaded the way they are on a single Project Detail screen;
+// fetch them on demand by opening that task's project.
+async function viewTaskOutput(task) {
+  if (task.status !== 'done' || !task.project_id) return
+  const taskId = task.id
+  store.closeAgent()
+  await store.openProject(task.project_id)
+  store.setTab('notes')
+  await nextTick()
+  const note = store.projectNotes.find((n) => n.task_id === taskId)
+  if (note) {
+    nextTick(() => document.getElementById(`note-${note.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+  }
+}
+
+// Real model call — takes a few seconds, so the button shows a loading
+// state rather than looking unresponsive.
+async function startTask(task) {
+  executeError.value = ''
+  executingTaskId.value = task.id
+  try {
+    await store.executeTask(task.id)
+  } catch (e) {
+    executeError.value = e.response?.data?.detail || `${task.title}: execution failed.`
+  } finally {
+    executingTaskId.value = null
+  }
+}
+
+async function onToggleAutoExecute() {
+  autoExecuteError.value = ''
+  try {
+    await store.toggleAutoExecute(agent.value.id)
+  } catch (e) {
+    autoExecuteError.value = e.response?.data?.detail || 'Could not change auto-execute.'
+  }
 }
 </script>
 
@@ -42,8 +121,46 @@ async function directViaLogos() {
           </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:10px">
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:11px;border:1px solid var(--border);background:var(--bg2)"><span style="font-family:var(--mono);font-size:12px;color:var(--mut)">autonomy level</span><span style="font-family:var(--mono);font-size:11.5px;padding:3px 10px;border-radius:20px;background:var(--orgbg);color:var(--org2);font-weight:600">{{ agent.autonomy }}</span></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:11px;border:1px solid var(--border);background:var(--bg2)">
+            <div>
+              <div style="font-family:var(--mono);font-size:12px;color:var(--mut)">autonomy level</div>
+              <div style="font-size:11px;color:var(--mut2);margin-top:2px;max-width:280px">"high" is required before auto-execute can be turned on.</div>
+            </div>
+            <button class="autonomy-badge" :class="{ high: agent.autonomy === 'high' }" @click="store.toggleAutonomy(agent.id)" :title="`Click to switch to ${agent.autonomy === 'high' ? 'supervised' : 'high'}`">{{ agent.autonomy }}</button>
+          </div>
           <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:11px;border:1px solid var(--border);background:var(--bg2)"><span style="font-family:var(--mono);font-size:12px;color:var(--mut)">powered by</span><span style="font-family:var(--mono);font-size:11.5px;color:var(--tx);font-weight:500">▲ {{ agent.plugin }}</span></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-radius:11px;border:1px solid var(--border);background:var(--bg2)">
+            <div>
+              <div style="font-family:var(--mono);font-size:12px;color:var(--mut)">auto-execute new tasks</div>
+              <div style="font-size:11px;color:var(--mut2);margin-top:2px;max-width:280px">
+                <template v-if="agent.autonomy === 'high'">Real model call, real cost, the moment a task is assigned — off means you click "Start task" yourself.</template>
+                <template v-else>Requires "high" autonomy — raise it above to enable.</template>
+              </div>
+            </div>
+            <button class="toggle-switch" :class="{ on: agent.auto_execute }" :disabled="agent.autonomy !== 'high'" @click="onToggleAutoExecute">{{ agent.auto_execute ? 'ON' : 'OFF' }}</button>
+          </div>
+          <div v-if="autoExecuteError" style="font-size:12px;color:var(--red)">{{ autoExecuteError }}</div>
+        </div>
+        <div>
+          <div class="section-label">TASKS ({{ agentTasks.length }})</div>
+          <div v-if="executeError" style="font-size:12px;color:var(--red);padding:6px 2px 10px">{{ executeError }}</div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div v-for="t in agentTasks" :key="t.id" class="task-row" :class="{ clickable: t.status === 'done' }" @click="viewTaskOutput(t)">
+              <span style="width:7px;height:7px;border-radius:50%;flex-shrink:0" :style="{ background: t.dot }"></span>
+              <div style="flex:1;min-width:0">
+                <div style="font-size:13px;font-weight:500;line-height:1.35">{{ t.title }}</div>
+                <div style="font-family:var(--mono);font-size:10.5px;color:var(--mut2);display:flex;align-items:center;gap:8px">
+                  <span>#{{ t.id }} · {{ t.status }} · {{ t.projectName }}</span>
+                  <span class="task-audit-link" @click.stop="store.viewTaskAudit(t.id)">audit →</span>
+                </div>
+              </div>
+              <span v-if="t.status === 'done'" style="font-family:var(--mono);font-size:10px;color:var(--work2);flex-shrink:0">view output →</span>
+              <button v-else-if="t.status === 'todo'" class="start-task-btn" :disabled="executingTaskId === t.id" @click.stop="startTask(t)">
+                {{ executingTaskId === t.id ? 'Working…' : 'Start task' }}
+              </button>
+            </div>
+            <div v-if="agentTasks.length === 0" style="font-size:12.5px;color:var(--mut2);padding:8px 2px">Nothing assigned yet.</div>
+          </div>
         </div>
         <div>
           <div style="display:flex;align-items:baseline;justify-content:space-between">
@@ -70,6 +187,20 @@ async function directViaLogos() {
 
 <style scoped>
 .section-label{font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;color:var(--mut2);margin-bottom:9px}
+.task-row{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg2)}
+.task-row.clickable{cursor:pointer}
+.task-row.clickable:hover{border-color:var(--work)}
+.start-task-btn{flex-shrink:0;font-family:var(--sans);font-size:11px;font-weight:600;padding:6px 11px;border-radius:8px;border:1px solid var(--orgbd);background:var(--orgbg);color:var(--org2);cursor:pointer}
+.start-task-btn:hover{filter:brightness(1.15)}
+.start-task-btn:disabled{opacity:.6;cursor:default}
+.toggle-switch{flex-shrink:0;font-family:var(--mono);font-size:10.5px;font-weight:600;padding:5px 12px;border-radius:20px;border:1px solid var(--border2);background:var(--panel2);color:var(--mut);cursor:pointer}
+.toggle-switch.on{border-color:var(--workbd);background:var(--workbg);color:var(--work2)}
+.toggle-switch:disabled{opacity:.45;cursor:not-allowed}
+.autonomy-badge{flex-shrink:0;font-family:var(--mono);font-size:11.5px;font-weight:600;padding:3px 10px;border-radius:20px;border:1px solid var(--border2);background:var(--panel2);color:var(--mut);cursor:pointer}
+.autonomy-badge:hover{filter:brightness(1.2)}
+.autonomy-badge.high{border-color:var(--orgbd);background:var(--orgbg);color:var(--org2)}
+.task-audit-link{color:var(--mut2);cursor:pointer;text-decoration:underline;text-decoration-style:dotted}
+.task-audit-link:hover{color:var(--tx)}
 .view-audit-link{font-family:var(--mono);font-size:10.5px;color:var(--mut);cursor:pointer}
 .view-audit-link:hover{color:var(--tx)}
 .btn-pause{flex:1;height:42px;border-radius:11px;border:1px solid var(--border2);background:var(--panel2);color:var(--tx);font-family:var(--sans);font-size:13px;font-weight:600;cursor:pointer}

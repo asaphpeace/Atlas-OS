@@ -39,6 +39,17 @@ async function confirmDecide() {
         <div style="margin-top:4px">{{ approval.justification }}</div>
       </div>
 
+      <div v-if="approval.proposed_tasks?.length" class="proposed-tasks">
+        <span style="font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;color:var(--mut2)">
+          APPROVING CREATES {{ approval.proposed_tasks.length }} REAL TASK{{ approval.proposed_tasks.length === 1 ? '' : 'S' }}
+        </span>
+        <div v-for="(pt, i) in approval.proposed_tasks" :key="i" class="proposed-task-row">
+          <span v-if="pt.parent_task_id" class="pt-parent">#{{ pt.parent_task_id }} →</span>
+          <span class="pt-title">{{ pt.title }}</span>
+          <span v-if="pt.agent_id" class="pt-owner">{{ store.agentById(pt.agent_id)?.name || pt.agent_id }}</span>
+        </div>
+      </div>
+
       <div v-if="deciding" class="decide-box">
         <textarea v-model="note" class="decide-note" :placeholder="`Why are you ${deciding === 'approve' ? 'approving' : 'rejecting'} this? (optional, but you'll thank yourself later)`"></textarea>
         <div style="display:flex;gap:8px;margin-top:8px">
@@ -59,6 +70,11 @@ async function confirmDecide() {
 .av{width:34px;height:34px;border-radius:9px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:10px;font-weight:600}
 .tag{font-family:var(--mono);font-size:10.5px;padding:2px 8px;border-radius:6px;font-weight:600}
 .justification{margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--bg2);border:1px solid var(--border);font-size:12.5px;color:#c3c8dc;line-height:1.5}
+.proposed-tasks{margin-top:10px;padding:10px 12px;border-radius:10px;background:rgba(75,217,154,.06);border:1px solid rgba(75,217,154,.2)}
+.proposed-task-row{display:flex;align-items:center;gap:7px;margin-top:6px;font-size:12.5px;color:var(--tx)}
+.pt-parent{font-family:var(--mono);font-size:11px;color:var(--mut)}
+.pt-title{flex:1;min-width:0}
+.pt-owner{font-family:var(--mono);font-size:10.5px;color:var(--grn);background:rgba(75,217,154,.12);padding:1px 7px;border-radius:6px;flex-shrink:0}
 .decide-box{margin-top:12px}
 .decide-note{width:100%;min-height:52px;border-radius:9px;border:1px solid var(--border2);background:var(--bg2);color:var(--tx);font-family:var(--sans);font-size:13px;padding:9px;resize:vertical;outline:none;box-sizing:border-box}
 .decide-note:focus{border-color:var(--org)}

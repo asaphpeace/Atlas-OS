@@ -5,7 +5,9 @@ import ApprovalCard from '../components/ApprovalCard.vue'
 
 const store = useAppStore()
 const approvalsTop = computed(() => store.approvals.slice(0, 3))
-const deptAgentCount = computed(() => store.agents.filter((a) => !a.is_orchestrator).length)
+const deptAgents = computed(() => store.agents.filter((a) => !a.is_orchestrator))
+const deptAgentCount = computed(() => deptAgents.value.length)
+const deptAgentNames = computed(() => deptAgents.value.map((a) => a.name).join(', '))
 </script>
 
 <template>
@@ -19,7 +21,7 @@ const deptAgentCount = computed(() => store.agents.filter((a) => !a.is_orchestra
         <button class="discuss-btn" @click="store.openLogos('cos')" style="margin-left:auto">discuss →</button>
       </div>
       <p style="margin:0;font-size:16.5px;line-height:1.62;color:#cfd3e4;max-width:82ch">
-        <b style="color:var(--tx)">{{ deptAgentCount }} agent{{ deptAgentCount === 1 ? '' : 's' }}</b> active — Security, backed by Sentinel/Command's real scanning.
+        <b style="color:var(--tx)">{{ deptAgentCount }} agent{{ deptAgentCount === 1 ? '' : 's' }}</b> active<template v-if="deptAgentCount"> — {{ deptAgentNames }}</template>.
         Everything else in the org chart is sitting in the Marketplace, not yet installed.
         <span v-if="store.waiting > 0"><b style="color:var(--tx)">{{ store.waiting }} gated action{{ store.waiting === 1 ? '' : 's' }}</b> need your sign-off.</span>
         <span v-else>No gated actions queued — nothing to approve because nothing risky has run yet.</span>
