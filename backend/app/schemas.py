@@ -268,6 +268,7 @@ class AuditEventOut(BaseModel):
     tag: str
     tone: str
     created_at: datetime
+    usage: Optional[dict] = None
 
 
 class AuditEventCreate(BaseModel):

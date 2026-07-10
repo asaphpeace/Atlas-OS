@@ -253,6 +253,10 @@ class AuditEvent(Base):
     tag = Column(String, default="auto")
     tone = Column(String, default="grn")
     created_at = Column(DateTime, default=datetime.utcnow)
+    # Populated only on the "status" event that marks an execute_task run
+    # done — real token/thinking spend for that run, so cost is checkable
+    # per-task instead of only living in backend logs. Null everywhere else.
+    usage = Column(JSON, nullable=True)
 
     agent = relationship("Agent")
 

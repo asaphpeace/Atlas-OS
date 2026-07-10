@@ -19,8 +19,33 @@ def _tool_block(name, tool_input, block_id="tool_1"):
     return SimpleNamespace(type="tool_use", id=block_id, name=name, input=tool_input)
 
 
-def _resp(stop_reason, content):
-    return SimpleNamespace(stop_reason=stop_reason, content=content)
+def _resp(stop_reason, content, usage=None):
+    if usage is None:
+        usage = SimpleNamespace(input_tokens=10, output_tokens=10, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+    return SimpleNamespace(stop_reason=stop_reason, content=content, usage=usage)
+
+
+class _FakeStream:
+    """execute_task now drives requests through client.messages.stream(...)
+    instead of .create() (needed once EXEC_MAX_TOKENS went well above the
+    non-streaming safety ceiling) — this stands in for the context manager
+    the real SDK returns, with no thinking/text deltas since these tests
+    only care about the final message and the tool-use control flow."""
+
+    def __init__(self, final_message):
+        self._final = final_message
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def __iter__(self):
+        return iter(())
+
+    def get_final_message(self):
+        return self._final
 
 
 # --- per-role tool registry ---
@@ -81,7 +106,7 @@ def test_execute_task_max_tokens_raises_and_leaves_task_doing(db, agent_factory,
     t = task_factory(agent_id="content", project_id="sentinel")
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    fake_client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: _resp("max_tokens", [])))
+    fake_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: _FakeStream(_resp("max_tokens", []))))
     with patch.object(llm_agents, "Anthropic", return_value=fake_client):
         with pytest.raises(HTTPException) as exc:
             llm_agents.execute_task(t.id, db)
@@ -121,7 +146,7 @@ def test_execute_task_dispatches_create_project_tool_call(db, agent_factory, pro
         })]),
         _resp("end_turn", [_text_block("Created New Thing as a real project.")]),
     ])
-    fake_client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: next(calls)))
+    fake_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: _FakeStream(next(calls))))
 
     with patch.object(llm_agents, "Anthropic", return_value=fake_client):
         note = llm_agents.execute_task(t.id, db)
@@ -130,6 +155,41 @@ def test_execute_task_dispatches_create_project_tool_call(db, agent_factory, pro
     fresh_task = db.get(models.ProjectTask, t.id)
     assert fresh_task.status == "done"
     assert "Created New Thing" in note.body
+
+
+# --- execute_task: real token/thinking spend lands on the "done" audit event ---
+
+def test_execute_task_persists_usage_on_done_audit_event(db, agent_factory, project_factory, task_factory, monkeypatch):
+    """Cost-visibility work: real usage numbers must land on the AuditEvent
+    that marks the task done, not just in backend logs — that's what the
+    Audit Log usage view actually reads."""
+    from app import models
+    agent_factory(id="content", name="Content Writer")
+    project_factory()
+    t = task_factory(agent_id="content", project_id="sentinel")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+
+    usage = SimpleNamespace(input_tokens=100, output_tokens=200, cache_read_input_tokens=5, cache_creation_input_tokens=7)
+    fake_client = SimpleNamespace(messages=SimpleNamespace(
+        stream=lambda **kw: _FakeStream(_resp("end_turn", [_text_block("Real deliverable.")], usage=usage))
+    ))
+    with patch.object(llm_agents, "Anthropic", return_value=fake_client):
+        llm_agents.execute_task(t.id, db)
+
+    event = (
+        db.query(models.AuditEvent)
+        .filter(models.AuditEvent.task_id == t.id, models.AuditEvent.tag == "status")
+        .order_by(models.AuditEvent.id.desc())
+        .first()
+    )
+    assert event is not None and event.usage is not None
+    assert event.usage["input_tokens"] == 100
+    assert event.usage["output_tokens"] == 200
+    assert event.usage["cache_read_input_tokens"] == 5
+    assert event.usage["cache_creation_input_tokens"] == 7
+    assert event.usage["model"] == llm_agents.MODEL
+    assert event.usage["effort"] == llm_agents._effort_for_agent("content")
+    assert event.usage["iterations"] == 1
 
 
 def test_execute_task_no_tools_never_passes_tools_kwarg(db, agent_factory, project_factory, task_factory, monkeypatch):
@@ -142,11 +202,11 @@ def test_execute_task_no_tools_never_passes_tools_kwarg(db, agent_factory, proje
 
     seen_kwargs = {}
 
-    def fake_create(**kwargs):
+    def fake_stream(**kwargs):
         seen_kwargs.update(kwargs)
-        return _resp("end_turn", [_text_block("Here is the content.")])
+        return _FakeStream(_resp("end_turn", [_text_block("Here is the content.")]))
 
-    fake_client = SimpleNamespace(messages=SimpleNamespace(create=fake_create))
+    fake_client = SimpleNamespace(messages=SimpleNamespace(stream=fake_stream))
     with patch.object(llm_agents, "Anthropic", return_value=fake_client):
         llm_agents.execute_task(t.id, db)
 
@@ -164,13 +224,13 @@ def test_execute_task_too_many_tool_iterations_raises(db, agent_factory, project
 
     counter = {"n": 0}
 
-    def fake_create(**kwargs):
+    def fake_stream(**kwargs):
         counter["n"] += 1
-        return _resp("tool_use", [_tool_block("create_project", {
+        return _FakeStream(_resp("tool_use", [_tool_block("create_project", {
             "id": f"proj-{counter['n']}", "name": "X", "charter_objective": "y",
-        })])
+        })]))
 
-    fake_client = SimpleNamespace(messages=SimpleNamespace(create=fake_create))
+    fake_client = SimpleNamespace(messages=SimpleNamespace(stream=fake_stream))
     with patch.object(llm_agents, "Anthropic", return_value=fake_client):
         with pytest.raises(HTTPException) as exc:
             llm_agents.execute_task(t.id, db)
@@ -183,7 +243,7 @@ def test_execute_task_empty_output_raises(db, agent_factory, project_factory, ta
     project_factory()
     t = task_factory(agent_id="content", project_id="sentinel")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    fake_client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: _resp("end_turn", [_text_block("   ")])))
+    fake_client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **kw: _FakeStream(_resp("end_turn", [_text_block("   ")]))))
     with patch.object(llm_agents, "Anthropic", return_value=fake_client):
         from fastapi import HTTPException
         with pytest.raises(HTTPException) as exc:

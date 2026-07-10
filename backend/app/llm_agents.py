@@ -42,11 +42,24 @@ if not logger.handlers:
 
 MODEL = "claude-sonnet-5"
 MAX_TOOL_ITERATIONS = 5
-MAX_TOKENS = 8192  # 1024 was enough for chat but not for fetching a full project
-# briefing AND drafting real content in the same turn — a response that gets cut off
-# mid-tool-call looks exactly like a confident claim with nothing real behind it.
-# 4096 in turn proved too tight for single-shot deliverables like a full GTM plan
-# (channels, calendar, budget, metrics) — those genuinely need the extra room.
+MAX_TOKENS = 8192  # get_reply (chat) only. 1024 was enough for chat but not for
+# fetching a full project briefing AND drafting real content in the same turn —
+# a response that gets cut off mid-tool-call looks exactly like a confident claim
+# with nothing real behind it. 4096 in turn proved too tight for single-shot
+# deliverables like a full GTM plan (channels, calendar, budget, metrics) — those
+# genuinely need the extra room. Chat replies don't need anywhere near this much,
+# so this constant stays here rather than growing further; see EXEC_MAX_TOKENS
+# below for the constant that actually needed to grow.
+
+# execute_task only. Deliverables (a full legal draft, a GTM plan) can still
+# outgrow 8192 once adaptive thinking — on by default, invisible by default,
+# and billed/counted the same as anything else — eats into the same budget as
+# the actual output before a word of the draft gets written. Raising this
+# ceiling does not by itself cost more: you're billed for tokens actually
+# generated, not for the ceiling, so this only matters (and only costs
+# anything) for the tasks that genuinely need the room — exactly the ones
+# that were failing. The real cost lever is EFFORT_BY_ROLE below, not this.
+EXEC_MAX_TOKENS = 32000
 
 # The system prompt's "never claim an action without calling the tool" rule is not
 # 100% reliable — observed in practice: Atlas twice replied "Approval proposed (id
@@ -268,6 +281,27 @@ TOOL_REGISTRY_BY_ROLE = {
 def _tools_for_agent(agent_id: str) -> list[dict]:
     names = TOOL_REGISTRY_BY_ROLE.get(agent_id, [])
     return [t for t in TOOLS if t["name"] in names]
+
+# execute_task only. This is the actual cost lever — distinct from
+# EXEC_MAX_TOKENS above, which is a room lever. effort controls how many
+# tokens go to thinking (invisible by default, billed the same as anything
+# else) before the model starts writing the deliverable. "medium" is the new
+# default here — a real reduction from the implicit "high" every execute_task
+# call ran at before this existed. Roles where a shallow or wrong answer is
+# expensive in a different currency than API spend (a bad contract clause, a
+# bad compliance call, a missed real vulnerability) stay at "high" — cost
+# is not the thing to optimize for on those.
+EFFORT_BY_ROLE = {
+    "legal": "high",
+    "finance": "high",
+    "sec": "high",
+}
+DEFAULT_EXEC_EFFORT = "medium"
+
+
+def _effort_for_agent(agent_id: str) -> str:
+    return EFFORT_BY_ROLE.get(agent_id, DEFAULT_EXEC_EFFORT)
+
 
 _PORTFOLIO_CONTEXT = """The portfolio: Sentinel (an email security SaaS for MSPs, actually deployed), \
 Command (live-verification/breach-and-attack-simulation, in build), Mechanic OS and Event OS \
@@ -562,6 +596,46 @@ def get_reply(agent_id: str, user_text: str, history: list[models.ChatMessage], 
         return f"{agent['name']} hit an error talking to the real model: {type(e).__name__}: {e}"
 
 
+def _stream_completion(client: Anthropic, agent_id: str, task_id: int, **create_kwargs):
+    """execute_task only. Runs one request via the streaming API instead of a
+    single non-streaming .create() call — required once max_tokens goes much
+    above ~16K, to avoid HTTP timeouts on a response that takes a while to
+    generate. Streaming also gives a real hook into the thinking phase while
+    it's happening, instead of only a token count after the fact: thinking is
+    invisible by default and silently eats into the same budget as the draft,
+    which is exactly what caused the "ran out of room mid-draft" failures —
+    logging it here makes that spend visible instead of a black box.
+    """
+    thinking_chunks: list[str] = []
+    with client.messages.stream(**create_kwargs) as stream:
+        for event in stream:
+            if event.type == "content_block_delta" and event.delta.type == "thinking_delta":
+                thinking_chunks.append(event.delta.thinking)
+        message = stream.get_final_message()
+
+    thinking_text = "".join(thinking_chunks)
+    preview = ""
+    if thinking_text:
+        preview = thinking_text[:500] + ("..." if len(thinking_text) > 500 else "")
+        logger.info("[%s] execute_task(%s) thinking (%d chars): %s", agent_id, task_id, len(thinking_text), preview)
+
+    usage = message.usage
+    usage_dict = {
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "cache_read_input_tokens": getattr(usage, "cache_read_input_tokens", 0) or 0,
+        "cache_creation_input_tokens": getattr(usage, "cache_creation_input_tokens", 0) or 0,
+        "thinking_chars": len(thinking_text),
+        "thinking_preview": preview,
+    }
+    logger.info(
+        "[%s] execute_task(%s) usage: input=%d output=%d cache_read=%d cache_write=%d",
+        agent_id, task_id, usage_dict["input_tokens"], usage_dict["output_tokens"],
+        usage_dict["cache_read_input_tokens"], usage_dict["cache_creation_input_tokens"],
+    )
+    return message, usage_dict
+
+
 def execute_task(task_id: int, db: Session) -> models.ProjectNote:
     """Real execution for a department agent's own assigned task — distinct
     from the chat tool-loop above. Here there's exactly one thing being
@@ -626,12 +700,32 @@ def execute_task(task_id: int, db: Session) -> models.ProjectNote:
     try:
         client = Anthropic(api_key=api_key)
         messages = [{"role": "user", "content": f"Complete the task: {task.title}"}]
-        create_kwargs = dict(model=MODEL, max_tokens=MAX_TOKENS, system=system, messages=messages)
+        create_kwargs = dict(
+            model=MODEL, max_tokens=EXEC_MAX_TOKENS, system=system, messages=messages,
+            thinking={"type": "adaptive", "display": "summarized"},
+            output_config={"effort": _effort_for_agent(agent.id)},
+        )
         if tools:
             create_kwargs["tools"] = tools
         output = None
+        # Real spend across the whole task, not just the final call — a task
+        # that calls a tool first (create_project, create_task, ...) runs
+        # _stream_completion more than once, and every one of those calls
+        # burns real tokens that would otherwise be invisible.
+        usage_totals = {
+            "input_tokens": 0, "output_tokens": 0,
+            "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
+            "thinking_chars": 0,
+        }
+        thinking_previews: list[str] = []
+        iterations = 0
         for _ in range(MAX_TOOL_ITERATIONS):
-            resp = client.messages.create(**create_kwargs)
+            iterations += 1
+            resp, call_usage = _stream_completion(client, agent.id, task.id, **create_kwargs)
+            for key in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "thinking_chars"):
+                usage_totals[key] += call_usage[key]
+            if call_usage["thinking_preview"]:
+                thinking_previews.append(call_usage["thinking_preview"])
             logger.info("[%s] execute_task(%s) stop_reason=%s", agent.id, task.id, resp.stop_reason)
             if resp.stop_reason == "max_tokens":
                 raise HTTPException(500, f"{agent.name} ran out of room mid-draft — output may be incomplete, try again.")
@@ -658,9 +752,16 @@ def execute_task(task_id: int, db: Session) -> models.ProjectNote:
     except Exception as e:
         raise HTTPException(500, f"{agent.name} hit an error talking to the real model: {type(e).__name__}: {e}")
 
+    usage_totals["model"] = MODEL
+    usage_totals["effort"] = _effort_for_agent(agent.id)
+    usage_totals["iterations"] = iterations
+    usage_totals["thinking_preview"] = " ||| ".join(thinking_previews)[:1500]
+
     note_body = schemas.ProjectNoteCreate(
         title=f"{task.title} — output", category="task_output", body=output, task_id=task.id,
     )
     note = projects_router.create_note_record(task.project_id, note_body, db, initiated_by=agent.id)
-    tasks_router.update_task_record(task.id, schemas.TaskUpdate(status="done"), db, initiated_by=agent.id)
+    tasks_router.update_task_record(
+        task.id, schemas.TaskUpdate(status="done"), db, initiated_by=agent.id, usage=usage_totals,
+    )
     return note

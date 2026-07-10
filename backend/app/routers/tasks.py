@@ -87,7 +87,10 @@ def assign_task(body: schemas.TaskCreate, db: Session = Depends(get_db)):
     return create_task_record(body, db)
 
 
-def update_task_record(task_id: int, body: schemas.TaskUpdate, db: Session, initiated_by: str | None = None) -> models.ProjectTask:
+def update_task_record(
+    task_id: int, body: schemas.TaskUpdate, db: Session, initiated_by: str | None = None,
+    usage: dict | None = None,
+) -> models.ProjectTask:
     """Shared by the HTTP route (Kanban clicks, drag-and-drop, Supervise) and
     any agent completing work (Logos's complete_task tool). Status changes
     used to be completely silent — marking a task "done" left zero audit
@@ -158,6 +161,7 @@ def update_task_record(task_id: int, body: schemas.TaskUpdate, db: Session, init
             mono=initiator.mono if initiator else "",
             text=text, agent_label=label,
             tag="status", tone="grn" if new_status == "done" else "org",
+            usage=usage,
         ))
 
     db.commit()

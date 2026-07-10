@@ -17,9 +17,14 @@ const audit = computed(() => store.audit.map((e) => {
 const expandedId = ref(null)
 const linkedApproval = ref(null)
 const loadingDetail = ref(false)
+const usageModalEvent = ref(null)
 
 function agentName(id) {
   return store.agentById(id)?.name || null
+}
+
+function openUsage(ev) {
+  usageModalEvent.value = ev
 }
 
 async function toggleExpand(ev) {
@@ -66,6 +71,7 @@ function linkedTask(ev) {
           <span style="font-family:var(--mono);font-size:11.5px;color:var(--mut2);width:52px;flex-shrink:0;padding-top:2px">{{ ev.timeLabel }}</span>
           <div style="width:26px;height:26px;border-radius:7px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:9px;font-weight:600" :style="{ background: ev.avBg, color: ev.avColor }">{{ ev.mono }}</div>
           <div style="flex:1"><div style="font-size:14px">{{ ev.text }}</div><div style="font-family:var(--mono);font-size:11px;color:var(--mut2);margin-top:3px">{{ ev.agent_label }}</div></div>
+          <button v-if="ev.usage" class="usage-btn" @click.stop="openUsage(ev)">Usage</button>
           <span style="font-family:var(--mono);font-size:10.5px;padding:2px 8px;border-radius:6px;height:fit-content" :style="{ background: ev.tagBg, color: ev.tagColor }">{{ ev.tag }}</span>
         </div>
         <div v-if="expandedId === ev.id" class="audit-detail">
@@ -96,6 +102,28 @@ function linkedTask(ev) {
       </template>
       <div v-if="audit.length === 0" style="padding:30px;text-align:center;color:var(--mut);font-size:13px">No events match this filter.</div>
     </div>
+
+    <div v-if="usageModalEvent" class="modal-overlay" @click.self="usageModalEvent = null">
+      <div class="modal-box usage-modal">
+        <div style="font-size:16px;font-weight:600;margin-bottom:2px">Model usage</div>
+        <div style="font-family:var(--mono);font-size:11.5px;color:var(--mut2);margin-bottom:16px">{{ usageModalEvent.text }}</div>
+        <div class="usage-grid">
+          <div class="usage-tile"><span class="detail-label">INPUT TOKENS</span><div class="usage-num">{{ usageModalEvent.usage.input_tokens }}</div></div>
+          <div class="usage-tile"><span class="detail-label">OUTPUT TOKENS</span><div class="usage-num">{{ usageModalEvent.usage.output_tokens }}</div></div>
+          <div class="usage-tile"><span class="detail-label">CACHE READ</span><div class="usage-num">{{ usageModalEvent.usage.cache_read_input_tokens }}</div></div>
+          <div class="usage-tile"><span class="detail-label">CACHE WRITE</span><div class="usage-num">{{ usageModalEvent.usage.cache_creation_input_tokens }}</div></div>
+          <div class="usage-tile"><span class="detail-label">EFFORT</span><div class="usage-num">{{ usageModalEvent.usage.effort }}</div></div>
+          <div class="usage-tile"><span class="detail-label">TOOL ITERATIONS</span><div class="usage-num">{{ usageModalEvent.usage.iterations }}</div></div>
+        </div>
+        <div style="font-family:var(--mono);font-size:10.5px;color:var(--mut2);margin:14px 0 4px">MODEL: {{ usageModalEvent.usage.model }}</div>
+        <template v-if="usageModalEvent.usage.thinking_preview">
+          <span class="detail-label" style="margin-top:10px">THINKING (PREVIEW — {{ usageModalEvent.usage.thinking_chars }} CHARS TOTAL)</span>
+          <div class="thinking-preview">{{ usageModalEvent.usage.thinking_preview }}</div>
+        </template>
+        <div v-else style="color:var(--mut);font-size:12.5px;margin-top:10px">No thinking tokens were spent on this run.</div>
+        <button class="usage-close-btn" @click="usageModalEvent = null">Close</button>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -110,4 +138,15 @@ function linkedTask(ev) {
 .detail-block{margin-bottom:10px;font-size:12.5px;color:#c3c8dc;line-height:1.5}
 .detail-block:last-child{margin-bottom:0}
 .detail-label{font-family:var(--mono);font-size:9.5px;letter-spacing:.08em;color:var(--mut2);display:block;margin-bottom:3px}
+.usage-btn{height:fit-content;padding:2px 10px;border-radius:6px;border:1px solid var(--border2);background:var(--bg2);color:var(--mut);font-family:var(--mono);font-size:10.5px;cursor:pointer}
+.usage-btn:hover{color:var(--tx);border-color:var(--mut)}
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;z-index:100}
+.modal-box{width:420px;max-width:90vw;border:1px solid var(--border2);border-radius:16px;background:var(--panel);padding:22px 24px;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.usage-modal{width:480px}
+.usage-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.usage-tile{border:1px solid var(--border);border-radius:9px;background:var(--bg2);padding:9px 10px}
+.usage-num{font-family:var(--mono);font-size:15px;font-weight:600;margin-top:2px}
+.thinking-preview{font-family:var(--mono);font-size:11.5px;color:#c3c8dc;line-height:1.5;white-space:pre-wrap;max-height:200px;overflow-y:auto;border:1px solid var(--border);border-radius:9px;background:var(--bg2);padding:10px 12px;margin-top:4px}
+.usage-close-btn{margin-top:18px;width:100%;padding:9px;border-radius:9px;border:1px solid var(--border2);background:var(--bg2);color:var(--tx);font-family:var(--sans);font-size:13px;font-weight:600;cursor:pointer}
+.usage-close-btn:hover{filter:brightness(1.1)}
 </style>
